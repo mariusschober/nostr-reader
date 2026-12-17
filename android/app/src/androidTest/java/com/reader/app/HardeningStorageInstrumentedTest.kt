@@ -15,9 +15,62 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 @RunWith(AndroidJUnit4::class)
 class HardeningStorageInstrumentedTest {
+  @Test fun encryptedBackupRestoresFinishedArticleAndExportsItsLabeledHighlight() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    check(context.packageName == "com.reader.app.qa") { "backup fixtures must run in the QA package" }
+    val source = Room.inMemoryDatabaseBuilder(context, ReaderDb::class.java).build()
+    val restored = Room.inMemoryDatabaseBuilder(context, ReaderDb::class.java).build()
+    val passphrase = "synthetic backup fixture".toCharArray()
+    try {
+      val quoteText = "A retained quote."
+      val markdown = ReaderCore.canonicalize(quoteText)
+      val finishedAt = 1_700_000_000_000L
+      val doc = DocumentEntity(
+        documentId = ReaderCore.documentId(markdown), title = "Synthetic Article", sourceType = "web",
+        sourceName = "Example", sourceUrl = "https://example.org/article", author = "Author",
+        publishedAt = null, capturedAt = 1L, language = "en", canonicalMarkdown = markdown,
+        wordCount = ReaderCore.wordCount(markdown), parserVersion = 2, state = "reading",
+        list = "archived", progressBlockId = "b0", progressCharOffset = quoteText.length,
+        progressFraction = 1f, lastOpenedAt = 1L, createdAt = 1L, updatedAt = finishedAt,
+        finishedAt = finishedAt,
+      )
+      source.documents().insert(doc)
+      val projection = ArticleRepository(source).section(doc.documentId, 0).projection
+      val highlight = HighlightAnchors.create("retained", doc, projection, 0, quoteText.length, 1L)
+      assertEquals(quoteText, highlight.quote)
+      source.highlights().insert(highlight)
+      val label = "Field Notes"
+      assertTrue(source.labels().assignNorm(doc.documentId, label, 1L))
+
+      val backup = LibraryBackup.exportEncrypted(source, passphrase)
+      val summary = LibraryBackup.importEncrypted(restored, backup, passphrase)
+      assertEquals(RestoreSummary(1, 0, 1, 0, 1), summary)
+      val restoredDoc = checkNotNull(restored.documents().byId(doc.documentId))
+      assertEquals(finishedAt, checkNotNull(restoredDoc.finishedAt))
+      assertEquals(doc, restoredDoc)
+      assertEquals(highlight, restored.highlights().byId(highlight.id))
+      assertEquals(listOf(label), restored.labels().labelsFor(doc.documentId))
+
+      val (count, archive) = ObsidianExport.exportZip(restored)
+      assertEquals(1, count)
+      ZipInputStream(archive.inputStream()).use { zip ->
+        assertEquals("Reader Highlights/Synthetic Article.md", zip.nextEntry?.name)
+        val note = zip.bufferedReader(Charsets.UTF_8).readText()
+        assertTrue(note.contains("\ntags:\n  - reader\n  - highlights\n  - field-notes\n"))
+        assertTrue(note.lineSequence().any { it == "> $quoteText" })
+        assertNull(zip.nextEntry)
+      }
+    } finally {
+      passphrase.fill('\u0000')
+      restored.close()
+      source.close()
+    }
+  }
+
   @Test fun portableSnapshotIncludesProvenanceAndOrphanQuotesAndVerifiesEveryComponent() = runBlocking {
     val context = ApplicationProvider.getApplicationContext<android.content.Context>()
     check(context.packageName == "com.reader.app.qa") { "destructive fixtures must run in the QA package" }
