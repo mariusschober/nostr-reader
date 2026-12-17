@@ -94,9 +94,9 @@ fun HighlightsFeed(
   // Single removal has Undo; batch removal also asks for confirmation.
   var confirmRemoveIds by remember { mutableStateOf<Set<String>?>(null) }
   var menuId by remember { mutableStateOf<String?>(null) }
-  // Forget selections for quotes that disappeared elsewhere.
-  LaunchedEffect(quotes) {
-    val live = quotes.mapTo(hashSetOf()) { it.id }
+  // Include off-screen matches, but never select outside the current filter.
+  val live = remember(sorted) { sorted.mapTo(linkedSetOf()) { it.id } }
+  LaunchedEffect(live) {
     selectedIds = selectedIds.filter { it in live }
     if (selectedIds.isEmpty()) { selecting = false; confirmRemoveIds = null }
   }
@@ -145,6 +145,10 @@ fun HighlightsFeed(
     if (selecting) {
       FlowRow(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("${selectedIds.size} selected", style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
+        TextButton(
+          onClick = { selectedIds = live.toList() },
+          enabled = selectedIds.size < live.size,
+        ) { Text("Select all") }
         TextButton(
           onClick = { if (selectedIds.size == 1) onRemoveHighlights(selectedIds.toSet()) else confirmRemoveIds = selectedIds.toSet() }, enabled = selectedIds.isNotEmpty(),
           colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
