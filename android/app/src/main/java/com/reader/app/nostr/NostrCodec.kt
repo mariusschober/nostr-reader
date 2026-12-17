@@ -586,6 +586,8 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     collectSecs: Long = 25,
     authSeckey: ByteArray? = null,
     closeOnEose: Boolean = false,
+    until: Long? = null,
+    limit: Int? = null,
     onEvent: ((NostrEvent) -> Unit)? = null,
   ): List<NostrEvent> {
     val out = Collections.synchronizedList(mutableListOf<NostrEvent>())
@@ -604,6 +606,8 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
       put("kinds", buildJsonArray { kinds.forEach { add(it) } })
       put("#p", buildJsonArray { add(recipientPubkey) })
       put("since", since)
+      if (until != null) put("until", until)
+      if (limit != null) put("limit", limit)
     }
     val ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
       private fun request(webSocket: WebSocket) {

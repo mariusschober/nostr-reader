@@ -117,7 +117,8 @@ class ReaderSyncSession(private val applicationContext: Context) {
           continue
         }
         Log.i("NostrReaderSync", "channel=${ch.channelId.take(8)} relays=${relayList.size}")
-        val since = ReaderCore.syncSince(System.currentTimeMillis() / 1000)
+        val watermarks = SyncWatermarkStore(applicationContext)
+        val nowSecs = System.currentTimeMillis() / 1000
         // Small bounded queue: process while sockets receive, not after the
         // slowest relay's collection window. Producers backpressure individually.
         coroutineScope {
@@ -149,13 +150,28 @@ class ReaderSyncSession(private val applicationContext: Context) {
             relayList.map { url ->
               async(Dispatchers.IO) {
                 try {
-                  runInterruptible {
-                    relays.subscribe(url, receiverPubkey, since, listOf(WRAP_KIND), 20, seckey, closeOnEose = true) { event ->
-                      // Bounded send; cancellation of this scope cancels the
-                      // queue and runInterruptible closes each socket in finally.
-                      runBlocking { intakeQueue.send(event) }
-                    }
+                  val since = watermarks.effectiveSince(ch.channelId, url, nowSecs)
+                  val complete = runInterruptible {
+                    HistoryScanner.scan(
+                      since = since,
+                      until = nowSecs + 600L,
+                      query = { window ->
+                        relays.subscribe(
+                          url = url,
+                          recipientPubkey = receiverPubkey,
+                          since = window.since,
+                          kinds = listOf(WRAP_KIND),
+                          collectSecs = 15,
+                          authSeckey = seckey,
+                          closeOnEose = true,
+                          until = window.until,
+                          limit = window.limit,
+                        )
+                      },
+                      onEvent = { event -> runBlocking { intakeQueue.send(event) } },
+                    )
                   }
+                  if (complete) watermarks.recordSuccess(ch.channelId, url, nowSecs)
                   true
                 } catch (error: CancellationException) { throw error
                 } catch (_: Exception) { false }

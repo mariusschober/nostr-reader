@@ -56,7 +56,10 @@ class RelayReceiveTest {
     server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
       override fun onMessage(socket: WebSocket, text: String) {
         val frame = StrictJson.parse(text).jsonArray
-        if (frame[0].jsonPrimitive.content == "REQ") socket.send("[\"CLOSED\",${frame[1]},\"restricted\"]")
+        if (frame[0].jsonPrimitive.content == "REQ") {
+          socket.send("[\"CLOSED\",${frame[1]},\"restricted\"]")
+          socket.close(1000, "closed")
+        }
       }
     }))
     server.start()

@@ -294,6 +294,13 @@ class MainActivity : ComponentActivity() {
               }
             }
           },
+          onSearch = { query ->
+            val escaped = query
+              .replace("\\", "\\\\")
+              .replace("%", "\\%")
+              .replace("_", "\\_")
+            withContext(Dispatchers.IO) { db.documents().searchFullText("%$escaped%") }
+          },
           listState = if (r == Route.Archive) archiveScrollState else mainScrollStates[selectedTab] ?: mainScrollStates.getValue(Triage.PRIORITY),
           lists = lists, minutes = minutesByList, settings = settings,
           readerMove = readerMove, onReaderMoveConsumed = { readerMove = null },

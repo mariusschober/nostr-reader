@@ -70,6 +70,7 @@ fun InboxScreen(
   onArchiveBack: () -> Unit = {},
   syncing: Boolean = false,
   onSyncNow: (() -> Unit)? = null,
+  onSearch: (suspend (String) -> List<DocumentSummary>)? = null,
   listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 
 ) {
@@ -84,6 +85,16 @@ fun InboxScreen(
   var showPaste by remember { mutableStateOf(false) }
   var searching by remember { mutableStateOf(false) }
   var searchQuery by remember { mutableStateOf("") }
+  var searchResults by remember { mutableStateOf<List<DocumentSummary>?>(null) }
+  LaunchedEffect(searching, searchQuery) {
+    val q = searchQuery.trim()
+    if (!searching || q.isEmpty() || onSearch == null) {
+      searchResults = null
+      return@LaunchedEffect
+    }
+    kotlinx.coroutines.delay(180)
+    searchResults = runCatching { onSearch(q) }.getOrNull()
+  }
   val snackbar = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
   LaunchedEffect(readerMove) {
@@ -131,7 +142,7 @@ fun InboxScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             singleLine = true,
-            placeholder = { Text("Search articles by title or source…", fontFamily = ReaderFonts.Ui, color = c.secondary) },
+            placeholder = { Text("Search articles, body text & highlights…", fontFamily = ReaderFonts.Ui, color = c.secondary) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
           )
         }
@@ -156,7 +167,7 @@ fun InboxScreen(
         )
       }
       val list = if (isFiltering) {
-        lists.values.flatten().filter { doc ->
+        searchResults ?: lists.values.flatten().filter { doc ->
           doc.title.contains(trimmedQuery, ignoreCase = true) ||
             (doc.sourceName?.contains(trimmedQuery, ignoreCase = true) == true) ||
             doc.sourceType.contains(trimmedQuery, ignoreCase = true)

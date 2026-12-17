@@ -146,6 +146,20 @@ abstract class DocumentDao {
   @Query("SELECT documentId, title, sourceType, sourceName, wordCount, state, list, progressFraction, createdAt, updatedAt FROM documents ORDER BY createdAt DESC, documentId ASC")
   abstract fun observeSummaries(): Flow<List<DocumentSummary>>
 
+  @Query("""
+    SELECT DISTINCT d.documentId, d.title, d.sourceType, d.sourceName, d.wordCount, d.state, d.list, d.progressFraction, d.createdAt, d.updatedAt
+    FROM documents d
+    WHERE d.title LIKE :pattern ESCAPE '\'
+       OR COALESCE(d.sourceName, '') LIKE :pattern ESCAPE '\'
+       OR COALESCE(d.author, '') LIKE :pattern ESCAPE '\'
+       OR d.sourceType LIKE :pattern ESCAPE '\'
+       OR EXISTS (SELECT 1 FROM document_content dc WHERE dc.documentId = d.documentId AND dc.text LIKE :pattern ESCAPE '\')
+       OR EXISTS (SELECT 1 FROM highlights h WHERE h.documentId = d.documentId AND h.quote LIKE :pattern ESCAPE '\')
+    ORDER BY d.createdAt DESC, d.documentId ASC
+    LIMIT 100
+  """)
+  abstract suspend fun searchFullText(pattern: String): List<DocumentSummary>
+
   @Query("SELECT * FROM documents WHERE documentId = :id LIMIT 1")
   abstract fun observeMetadata(id: String): Flow<DocumentEntity?>
 
