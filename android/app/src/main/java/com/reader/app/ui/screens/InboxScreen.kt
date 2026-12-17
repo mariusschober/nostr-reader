@@ -22,7 +22,10 @@ import androidx.compose.foundation.background
 import com.reader.app.ui.ArticleAction
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,19 +68,22 @@ fun InboxScreen(
   archiveMode: Boolean = false,
   onArchiveOpen: () -> Unit = {},
   onArchiveBack: () -> Unit = {},
+  syncing: Boolean = false,
+  onSyncNow: (() -> Unit)? = null,
   listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 
 ) {
   val c = appColors()
   val tab = if (archiveMode) Triage.ARCHIVED else selectedTab
   BackHandler(enabled = archiveMode, onBack = onArchiveBack)
-  LaunchedEffect(loaded, lists[Triage.INBOX]?.size, tab) {
-    if (!archiveMode && selectedTab == Triage.ARCHIVED) onSelectTab(Triage.PRIORITY)
-    if (loaded && lists[Triage.INBOX].isNullOrEmpty() && tab == Triage.INBOX) onSelectTab(Triage.PRIORITY)
+  LaunchedEffect(archiveMode, selectedTab) {
+    if (!archiveMode && selectedTab == Triage.ARCHIVED) onSelectTab(Triage.INBOX)
   }
   var menuFor by remember { mutableStateOf<String?>(null) }
   var showAdd by remember { mutableStateOf(false) }
   var showPaste by remember { mutableStateOf(false) }
+  var searching by remember { mutableStateOf(false) }
+  var searchQuery by remember { mutableStateOf("") }
   val snackbar = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
   LaunchedEffect(readerMove) {
@@ -97,28 +103,49 @@ fun InboxScreen(
       }
     },
     topBar = {
-      Row(Modifier.fillMaxWidth().padding(20.dp, 16.dp, 20.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (archiveMode) IconButton(onClick = onArchiveBack) { Icon(Icons.Default.ArrowBack, "Back") }
-        Text(if (archiveMode) "Archive" else "Reader", fontFamily = ReaderFonts.Ui, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = c.text)
-        Spacer(Modifier.weight(1f))
-        IconButton(onClick = { showAdd = true }) {
-          Icon(Icons.Default.Add, contentDescription = "Import, paste, or pair", tint = c.text)
+      Column {
+        Row(Modifier.fillMaxWidth().padding(20.dp, 16.dp, 12.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+          if (archiveMode) IconButton(onClick = onArchiveBack) { Icon(Icons.Default.ArrowBack, "Back") }
+          Text(if (archiveMode) "Archive" else "Reader", fontFamily = ReaderFonts.Ui, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = c.text)
+          Spacer(Modifier.weight(1f))
+          IconButton(onClick = { searching = !searching; if (!searching) searchQuery = "" }) {
+            Icon(if (searching) Icons.Default.Close else Icons.Default.Search, contentDescription = "Search library", tint = c.text)
+          }
+          if (onSyncNow != null && !archiveMode) {
+            IconButton(onClick = onSyncNow, enabled = !syncing) {
+              Icon(Icons.Default.Refresh, contentDescription = "Sync now", tint = if (syncing) c.secondary else c.text)
+            }
+          }
+          IconButton(onClick = { showAdd = true }) {
+            Icon(Icons.Default.Add, contentDescription = "Import, paste, or pair", tint = c.text)
+          }
+          IconButton(onClick = onArchiveOpen, enabled = !archiveMode) {
+            Icon(Icons.Default.Archive, contentDescription = "Open archive", tint = c.text)
+          }
+          IconButton(onClick = onSettings) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Settings", tint = c.text)
+          }
         }
-        IconButton(onClick = onArchiveOpen, enabled = !archiveMode) {
-          Icon(Icons.Default.Archive, contentDescription = "Open archive", tint = c.text)
-        }
-        IconButton(onClick = onSettings) {
-          Icon(Icons.Default.MoreVert, contentDescription = "Settings", tint = c.text)
+        if (searching) {
+          OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            singleLine = true,
+            placeholder = { Text("Search articles by title or source…", fontFamily = ReaderFonts.Ui, color = c.secondary) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+          )
         }
       }
     },
   ) { pad ->
     Column(Modifier.padding(pad)) {
-      if (!archiveMode) Row(
+      val trimmedQuery = searchQuery.trim()
+      val isFiltering = searching && trimmedQuery.isNotEmpty()
+      if (!archiveMode && !isFiltering) Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         verticalAlignment = Alignment.Bottom,
       ) {
-        (listOf(Triage.INBOX, Triage.PRIORITY, Triage.LATER, "highlights").filter { it != Triage.INBOX || !loaded || !lists[Triage.INBOX].isNullOrEmpty() }).forEachIndexed { i, key ->
+        listOf(Triage.INBOX, Triage.PRIORITY, Triage.LATER, "highlights").forEachIndexed { i, key ->
           if (i > 0) Spacer(Modifier.width(20.dp))
           TabText(Triage.tabLabel(key), selected = tab == key, color = c, onClick = { onSelectTab(key) })
         }
@@ -128,12 +155,23 @@ fun InboxScreen(
           fontFamily = ReaderFonts.Ui, fontSize = 15.sp, color = c.secondary,
         )
       }
-      val list = lists[tab].orEmpty()
+      val list = if (isFiltering) {
+        lists.values.flatten().filter { doc ->
+          doc.title.contains(trimmedQuery, ignoreCase = true) ||
+            (doc.sourceName?.contains(trimmedQuery, ignoreCase = true) == true) ||
+            doc.sourceType.contains(trimmedQuery, ignoreCase = true)
+        }
+      } else {
+        lists[tab].orEmpty()
+      }
       if (!loaded) CircularProgressIndicator(Modifier.padding(24.dp))
-      else if (tab == "highlights") highlights()
+      else if (tab == "highlights" && !isFiltering) highlights()
       else if (list.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          Text(emptyHint(tab), fontFamily = ReaderFonts.Ui, color = c.secondary, fontSize = 15.sp)
+          Text(
+            if (isFiltering) "No articles matching “$trimmedQuery”." else emptyHint(tab),
+            fontFamily = ReaderFonts.Ui, color = c.secondary, fontSize = 15.sp,
+          )
         }
       } else {
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), state = listState) {
@@ -144,10 +182,10 @@ fun InboxScreen(
               })
             } else {
               SwipeRow(
-                doc = d, list = tab, colors = c,
+                doc = d, list = if (isFiltering) d.list else tab, colors = c,
                 onOpen = { onOpen(d.documentId) },
                 onSwiped = { target ->
-                  val previous = tab
+                  val previous = if (isFiltering) d.list else tab
                   onMove(d.documentId, target)
                   scope.launch {
                     val res = snackbar.showSnackbar(Triage.movedLabel(target), actionLabel = "Undo")
@@ -377,7 +415,8 @@ fun ArticleRow(
     }
     Spacer(Modifier.height(2.dp))
     val mins = ReaderCore.readingMinutes(d.wordCount)
-    Text("${d.sourceType} · ${mins} min", fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = c.secondary, maxLines = 1)
+    val sourceLabel = displaySourceLabel(d.sourceName, d.sourceType)
+    Text("$sourceLabel · $mins min", fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = c.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (d.progressFraction > 0.01f && d.progressFraction < 0.999f) {
       Spacer(Modifier.height(6.dp))
       LinearProgressIndicator(
@@ -386,6 +425,28 @@ fun ArticleRow(
         color = c.text, trackColor = c.divider,
       )
     }
+  }
+}
+
+private fun displaySourceLabel(sourceName: String?, sourceType: String): String {
+  if (!sourceName.isNullOrBlank()) return sourceName
+  return when (sourceType) {
+    "android-share" -> "Shared"
+    "android-process-text" -> "Selected text"
+    "web" -> "Web"
+    "chatgpt" -> "ChatGPT"
+    "claude" -> "Claude"
+    "gemini" -> "Gemini"
+    "perplexity" -> "Perplexity"
+    "notebook" -> "NotebookLM"
+    "grok" -> "Grok"
+    "substack" -> "Substack"
+    "x" -> "X"
+    "selection" -> "Selection"
+    "paste" -> "Pasted"
+    "file" -> "File"
+    "mac-share", "mac-quick-action" -> "Mac"
+    else -> sourceType.replaceFirstChar { it.uppercase() }
   }
 }
 

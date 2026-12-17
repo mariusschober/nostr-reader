@@ -323,13 +323,17 @@ export async function sealAndWrap(opts: {
     nip44.getConversationKey(wrapKey, opts.recipientPubkey),
   );
   const wrapKind = opts.wrapKind ?? WRAP_KIND;
-  // NIP-59 timestamp randomization into the past (privacy) + NIP-40 expiry.
+  const requestedTtl = opts.expireSecs ?? OUTER_TTL_SECS;
+  const maxJitter = requestedTtl >= 600 ? Math.min(Math.floor(requestedTtl / 4), 43200) : 0;
+  const jitter = maxJitter > 0 ? randomJitterSecs(maxJitter) : 0;
+  // NIP-59 timestamp randomization into the past (privacy) + jittered NIP-40
+  // expiry so observers cannot recover exact creation time via (expiration - TTL).
   const wrap: Record<string, unknown> = {
     kind: wrapKind,
     created_at: now - randomPowDelay(),
     tags: [
       ["p", opts.recipientPubkey],
-      ["expiration", String(now + (opts.expireSecs ?? OUTER_TTL_SECS))],
+      ["expiration", String(now + requestedTtl - jitter)],
     ],
     content: wrapContent,
     pubkey: getPublicKey(wrapKey),
@@ -337,11 +341,14 @@ export async function sealAndWrap(opts: {
   return { seal, wrap: finalizeEvent(wrap as never, wrapKey) };
 }
 
-function randomPowDelay(): number {
+function randomJitterSecs(maxExclusive: number): number {
   const b = new Uint8Array(4);
   crypto.getRandomValues(b);
-  const v = new DataView(b.buffer).getUint32(0);
-  return v % 172800; // up to 2 days into the past
+  return new DataView(b.buffer).getUint32(0) % maxExclusive;
+}
+
+function randomPowDelay(): number {
+  return randomJitterSecs(172800); // up to 2 days into the past
 }
 
 export function randomSeckey(): Uint8Array {

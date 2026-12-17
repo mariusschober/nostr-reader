@@ -17,7 +17,9 @@ class TtsMediaPlayer(private val looper: Looper) : BasePlayer() {
 
   fun attach(c: TtsController) {
     controller = c
+    val previous = c.onState
     c.onState = { s ->
+      previous?.invoke(s)
       playWhenReadyFlag = s.playing
       listeners.toList().forEach {
         it.onPlayWhenReadyChanged(s.playing, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)

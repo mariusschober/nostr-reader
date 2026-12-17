@@ -285,6 +285,12 @@ interface ChannelDao {
   @Query("UPDATE channels SET state = 'revoked', revokedAt = :now, updatedAt = :now WHERE channelId != :keepId AND revokedAt IS NULL AND state = 'active'")
   suspend fun revokeOtherActive(keepId: String, now: Long): Int
 
+  @Query("UPDATE channels SET state = 'revoked', revokedAt = :now, updatedAt = :now WHERE channelId != :keepId AND trustedSenderPubkey = :senderPubkey AND revokedAt IS NULL AND state = 'active'")
+  suspend fun revokeOtherActiveForSender(keepId: String, senderPubkey: String, now: Long): Int
+
+  @Query("SELECT * FROM channels WHERE revokedAt IS NULL AND protocolVersion = 2 AND state = 'active' ORDER BY createdAt ASC")
+  fun observeActive(): Flow<List<ChannelEntity>>
+
   @Query("SELECT * FROM channels WHERE revokedAt IS NULL AND protocolVersion = 2 AND state != 'active' AND pendingExpiresAt IS NOT NULL AND pendingExpiresAt <= :nowSecs")
   suspend fun expiredPending(nowSecs: Long): List<ChannelEntity>
 }

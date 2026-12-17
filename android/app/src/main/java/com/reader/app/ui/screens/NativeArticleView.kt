@@ -128,8 +128,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     body.linksClickable = false
     body.setLineSpacing(0f, 1.35f)
     // Scaffold already places the reading dock outside this viewport. Keep
-    // only a small text inset; dock-sized padding clips usable reading space.
-    body.setPadding(0, dp(8), 0, dp(8))
+    // modest vertical insets so the last line breathes cleanly above the dock.
+    body.setPadding(0, dp(8), 0, dp(28))
     // Native selection handles scroll the TextView's own viewport. A tall
     // wrap-content TextView inside a ScrollView hides that viewport boundary
     // from Android's handle controller and prevents edge autoscrolling.

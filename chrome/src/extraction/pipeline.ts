@@ -106,16 +106,19 @@ export async function extractGeneric(doc: Document, url: string): Promise<Captur
     defuddleMd = mdFromHtml(String(parsed.content ?? ""));
     defuddleTitle = String(parsed.title ?? "").trim();
   } catch { defuddleMd = ""; }
-  // 2. Readability on another clone (fallback), sanitized -> markdown.
-  let readabilityMd = "";
-  try {
-    const clone2 = doc.cloneNode(true) as Document;
-    stripNoise(clone2);
-    const art = new Readability(clone2 as never).parse();
-    if (art?.content) readabilityMd = mdFromHtml(sanitizeHtml(art.content));
-  } catch { readabilityMd = ""; }
   const sD = score(defuddleMd, sourceText);
-  const sR = score(readabilityMd, sourceText);
+  // 2. Readability fallback only when Defuddle did not produce a high-confidence extraction.
+  let readabilityMd = "";
+  let sR = -Infinity;
+  if (sD < 1) {
+    try {
+      const clone2 = doc.cloneNode(true) as Document;
+      stripNoise(clone2);
+      const art = new Readability(clone2 as never).parse();
+      if (art?.content) readabilityMd = mdFromHtml(sanitizeHtml(art.content));
+      sR = score(readabilityMd, sourceText);
+    } catch { readabilityMd = ""; }
+  }
   const best = sD >= sR ? defuddleMd : readabilityMd;
   const og = doc.querySelector("meta[property='og:title']")?.getAttribute("content")?.trim();
   const h1 = doc.querySelector("main h1, article h1")?.textContent?.trim();

@@ -7,6 +7,9 @@ import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -108,6 +111,119 @@ class RelayReceiveTest {
         RelayClient(okhttp3.OkHttpClient()).subscribe(server.url("/").toString().replaceFirst("http", "ws"), "00".repeat(32), 0, listOf(1059), 1)
         fail("early close must report degraded visible receive coverage")
       } catch (_: java.io.IOException) {}
+    } finally { server.shutdown() }
+  }
+
+  @Test fun closeOnEoseReturnsImmediatelyWithoutWaitingForWindow() {
+    val server = MockWebServer()
+    val key = Secp256k1.randomPrivateKey()
+    val pubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(key))
+    val event = NostrCodec.signEvent(pubkey, 1, 1059, emptyList(), "synthetic", key)
+    server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+      override fun onMessage(socket: WebSocket, text: String) {
+        val frame = StrictJson.parse(text).jsonArray
+        if (frame[0].jsonPrimitive.content == "REQ") {
+          val id = frame[1].jsonPrimitive.content
+          socket.send("[\"EVENT\",\"$id\",${event.toJson()}]")
+          socket.send("[\"EOSE\",\"$id\"]")
+        }
+      }
+    }))
+    server.start()
+    try {
+      val started = System.nanoTime()
+      val events = RelayClient(okhttp3.OkHttpClient()).subscribe(
+        server.url("/").toString().replaceFirst("http", "ws"),
+        pubkey,
+        0,
+        listOf(1059),
+        collectSecs = 20,
+        closeOnEose = true,
+      )
+      val elapsedMs = (System.nanoTime() - started) / 1_000_000
+      assertEquals(1, events.size)
+      assertEquals(event.id, events.single().id)
+      assertTrue("closeOnEose should not block for full 20s collect window (took ${elapsedMs}ms)", elapsedMs < 5000)
+    } finally { server.shutdown() }
+  }
+
+  @Test fun closeOnEoseToleratesImmediateServerCloseAfterEose() {
+    val server = MockWebServer()
+    server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+      override fun onMessage(socket: WebSocket, text: String) {
+        val frame = StrictJson.parse(text).jsonArray
+        if (frame[0].jsonPrimitive.content == "REQ") {
+          socket.send("[\"EOSE\",${frame[1]}]")
+          socket.close(1000, "done")
+        }
+      }
+    }))
+    server.start()
+    try {
+      val events = RelayClient(okhttp3.OkHttpClient()).subscribe(
+        server.url("/").toString().replaceFirst("http", "ws"),
+        "00".repeat(32),
+        0,
+        listOf(1059),
+        collectSecs = 5,
+        closeOnEose = true,
+      )
+      assertTrue(events.isEmpty())
+    } finally { server.shutdown() }
+  }
+
+  @Test fun sealAndWrapJittersExpirationTagWhileRemainingValid() {
+    val sender = Secp256k1.randomPrivateKey()
+    val recipient = Secp256k1.randomPrivateKey()
+    val recipientPub = Secp256k1.bytesToHex(Secp256k1.getPublicKey(recipient))
+    val senderPub = Secp256k1.bytesToHex(Secp256k1.getPublicKey(sender))
+    val expirations = mutableSetOf<Long>()
+    repeat(6) {
+      val wrap = NostrCodec.sealAndWrap(sender, recipientPub, "{\"protocol\":\"reader/2\",\"type\":\"ping\"}").second
+      val exp = wrap.tags.single { it.firstOrNull() == "expiration" }[1].toLong()
+      expirations += exp
+      val unwrapped = NostrCodec.unwrapAndVerify(wrap, recipient, senderPub)
+      assertTrue(unwrapped.contains("\"ping\""))
+    }
+    assertTrue("expiration tags should be jittered across wrappers", expirations.size > 1)
+  }
+
+  @Test fun streamDeliversLiveEventsAndClosesOnCancellation() {
+    val received = CountDownLatch(1)
+    val closed = CountDownLatch(1)
+    val server = MockWebServer()
+    val key = Secp256k1.randomPrivateKey()
+    val pubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(key))
+    val event = NostrCodec.signEvent(pubkey, 1, 1059, emptyList(), "live", key)
+    server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+      override fun onMessage(socket: WebSocket, text: String) {
+        val frame = StrictJson.parse(text).jsonArray
+        if (frame[0].jsonPrimitive.content == "REQ") {
+          val id = frame[1].jsonPrimitive.content
+          socket.send("[\"EOSE\",\"$id\"]")
+          socket.send("[\"EVENT\",\"$id\",${event.toJson()}]")
+        }
+      }
+      override fun onClosing(socket: WebSocket, code: Int, reason: String) { closed.countDown(); socket.close(code, reason) }
+      override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) { closed.countDown() }
+    }))
+    server.start()
+    try {
+      runBlocking {
+        val job = launch(Dispatchers.IO) {
+          RelayClient(okhttp3.OkHttpClient()).stream(
+            server.url("/").toString().replaceFirst("http", "ws"),
+            pubkey,
+            0,
+            listOf(1059),
+          ) { ev ->
+            if (ev.id == event.id) received.countDown()
+          }
+        }
+        assertTrue("live event must arrive immediately after EOSE", received.await(3, TimeUnit.SECONDS))
+        job.cancel()
+        assertTrue("cancelling stream must close socket", closed.await(3, TimeUnit.SECONDS))
+      }
     } finally { server.shutdown() }
   }
 }

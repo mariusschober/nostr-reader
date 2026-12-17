@@ -38,16 +38,40 @@ object Ingest {
     return mdLink.containsMatchIn(raw)
   }
 
-  /** Single paste entry: markdown stays markdown, anything else is literal text. */
+  /** Single paste entry: URLs are extracted, markdown stays markdown, anything else is literal text. */
   suspend fun importPasted(ctx: Context, rawText: String): String = withContext(Dispatchers.Default) {
     BoundedText.requireSize(rawText)
     val text = rawText.trim()
     require(text.isNotEmpty()) { "empty paste" }
+    val shareUrl = ArticleExtractor.extractShareUrl(text)
+    if (shareUrl != null) {
+      return@withContext runCatching { importUrl(ctx, shareUrl, "paste", null) }
+        .getOrElse { importPlainText(ctx, text, "paste", null) }
+    }
     if (looksLikeMarkdown(text)) {
       commit(ctx, text, "paste", null)
     } else {
       importPlainText(ctx, text, "paste", null)
     }
+  }
+
+  /** Fetch and extract a web article on-device with SSRF-guarded DNS. */
+  suspend fun importUrl(
+    ctx: Context,
+    url: String,
+    sourceType: String = "android-share",
+    fallbackTitle: String? = null,
+  ): String = withContext(Dispatchers.IO) {
+    val article = ArticleExtractor.fetchAndExtract(url, fallbackTitle)
+    commit(
+      ctx = ctx,
+      markdown = article.markdown,
+      sourceType = sourceType,
+      title = article.title,
+      sourceName = article.sourceName,
+      sourceUrl = article.sourceUrl,
+      author = article.author,
+    )
   }
 
   suspend fun importPlainText(ctx: Context, rawText: String, sourceType: String, title: String? = null): String = withContext(Dispatchers.Default) {
@@ -109,7 +133,15 @@ object Ingest {
     return if (html != null) "__HTML__$html" to subject else text to subject
   }
 
-  private suspend fun commit(ctx: Context, markdown: String, sourceType: String, title: String?): String = withContext(Dispatchers.Default) {
+  private suspend fun commit(
+    ctx: Context,
+    markdown: String,
+    sourceType: String,
+    title: String?,
+    sourceName: String? = null,
+    sourceUrl: String? = null,
+    author: String? = null,
+  ): String = withContext(Dispatchers.Default) {
     BoundedText.requireSize(markdown)
     val canonical = ReaderCore.canonicalize(markdown)
     BoundedText.requireSize(canonical)
@@ -123,7 +155,7 @@ object Ingest {
     db.documents().insert(
       DocumentEntity(
         documentId = id, title = resolvedTitle, sourceType = sourceType,
-        sourceName = null, sourceUrl = null, author = null, publishedAt = null,
+        sourceName = sourceName?.take(200), sourceUrl = sourceUrl?.take(2048), author = author?.take(300), publishedAt = null,
         capturedAt = now, language = null, canonicalMarkdown = canonical,
         wordCount = ReaderCore.wordCount(canonical), parserVersion = 1,
         state = "unread", progressBlockId = "b0",

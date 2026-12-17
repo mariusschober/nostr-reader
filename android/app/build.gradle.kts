@@ -8,11 +8,11 @@ plugins {
 
 android {
   namespace = "com.reader.app"
-  compileSdk = 34
+  compileSdk = 35
   defaultConfig {
     applicationId = "com.reader.app"
     minSdk = 26
-    targetSdk = 34
+    targetSdk = 35
     versionCode = 2
     versionName = "0.9.0-beta.1"
     testInstrumentationRunner = "com.reader.app.QaTestRunner"
@@ -22,7 +22,11 @@ android {
       isMinifyEnabled = false
       if (providers.gradleProperty("readerQa").orNull == "true") applicationIdSuffix = ".qa"
     }
-    release { isMinifyEnabled = false }
+    release {
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -36,7 +40,10 @@ android {
     getByName("androidTest").assets.srcDir("../../shared/test-vectors")
     getByName("androidTest").assets.srcDir("schemas")
   }
-  packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+  packaging {
+    jniLibs { useLegacyPackaging = false }
+    resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+  }
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
@@ -77,13 +84,13 @@ dependencies {
   implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.24.0")
   implementation("org.commonmark:commonmark-ext-footnotes:0.24.0")
   implementation("org.commonmark:commonmark-ext-autolink:0.24.0")
-  // QR (pure-JVM zxing core; camera via CameraX)
+  // QR (pure-JVM zxing core; camera via CameraX 1.5+ for 16 KB page alignment)
   implementation("com.google.zxing:core:3.5.3")
   implementation("org.jsoup:jsoup:1.17.2")
-  implementation("androidx.camera:camera-core:1.4.2")
-  implementation("androidx.camera:camera-camera2:1.4.2")
-  implementation("androidx.camera:camera-lifecycle:1.4.2")
-  implementation("androidx.camera:camera-view:1.4.2")
+  implementation("androidx.camera:camera-core:1.5.0")
+  implementation("androidx.camera:camera-camera2:1.5.0")
+  implementation("androidx.camera:camera-lifecycle:1.5.0")
+  implementation("androidx.camera:camera-view:1.5.0")
   // Tests
   testImplementation("junit:junit:4.13.2")
   testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")

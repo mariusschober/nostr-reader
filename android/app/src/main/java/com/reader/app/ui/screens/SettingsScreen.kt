@@ -26,6 +26,8 @@ fun SettingsScreen(
   onBack: () -> Unit,
   onRevokeChannel: (String) -> Unit,
   onExport: () -> Unit,
+  onEncryptedBackup: (String) -> Unit = {},
+  onEncryptedRestore: (String) -> Unit = {},
   onSignerInfo: () -> Unit,
   onSettingsChange: (ReaderSettings) -> Unit,
   syncHealth: com.reader.app.data.SyncHealthEntity?,
@@ -37,6 +39,8 @@ fun SettingsScreen(
   val context = androidx.compose.ui.platform.LocalContext.current
   val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "beta" }
   var showAdvanced by remember { mutableStateOf(false) }
+  var passphraseMode by remember { mutableStateOf<String?>(null) } // "backup" | "restore"
+  var passphraseInput by remember { mutableStateOf("") }
   Scaffold(
     containerColor = c.background,
     topBar = {
@@ -82,6 +86,21 @@ fun SettingsScreen(
         }
       }
       Spacer(Modifier.height(16.dp))
+      Text("Backup & Restore", fontFamily = ReaderFonts.Ui, fontSize = 15.sp, color = c.secondary)
+      Text(
+        "Save or restore your full library and highlights in an encrypted file. Pairing keys are never exported.",
+        fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = c.text,
+      )
+      Row {
+        TextButton(onClick = { passphraseInput = ""; passphraseMode = "backup" }) {
+          Text("Encrypted backup", fontFamily = ReaderFonts.Ui, color = c.link)
+        }
+        Spacer(Modifier.width(8.dp))
+        TextButton(onClick = { passphraseInput = ""; passphraseMode = "restore" }) {
+          Text("Restore backup", fontFamily = ReaderFonts.Ui, color = c.text)
+        }
+      }
+      Spacer(Modifier.height(16.dp))
       Text("Signing", fontFamily = ReaderFonts.Ui, fontSize = 15.sp, color = c.secondary)
       Text(signerLabel, fontFamily = ReaderFonts.Ui, color = c.text)
       TextButton(onClick = onSignerInfo) { Text("About signing", fontFamily = ReaderFonts.Ui, color = c.text) }
@@ -104,8 +123,50 @@ fun SettingsScreen(
           fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = c.text,
         )
         Spacer(Modifier.height(8.dp))
-        TextButton(onClick = onExport) { Text("Export archive (ZIP)", fontFamily = ReaderFonts.Ui, color = c.text) }
+        TextButton(onClick = onExport) { Text("Export plaintext Markdown (ZIP)", fontFamily = ReaderFonts.Ui, color = c.text) }
       }
     }
+  }
+  passphraseMode?.let { mode ->
+    val isBackup = mode == "backup"
+    AlertDialog(
+      onDismissRequest = { passphraseMode = null; passphraseInput = "" },
+      containerColor = c.background,
+      title = { Text(if (isBackup) "Create encrypted backup" else "Restore encrypted backup", fontFamily = ReaderFonts.Ui, color = c.text) },
+      text = {
+        Column {
+          Text(
+            if (isBackup) "Choose a passphrase (at least 8 characters) to encrypt your library and highlights."
+            else "Enter the passphrase used when creating this .readerbackup file.",
+            fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = c.secondary,
+          )
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = passphraseInput,
+            onValueChange = { passphraseInput = it },
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            placeholder = { Text("Passphrase (8+ characters)") },
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          enabled = passphraseInput.length >= 8,
+          onClick = {
+            val secret = passphraseInput
+            passphraseMode = null
+            passphraseInput = ""
+            if (isBackup) onEncryptedBackup(secret) else onEncryptedRestore(secret)
+          },
+        ) { Text(if (isBackup) "Choose file…" else "Select backup…", fontFamily = ReaderFonts.Ui, color = c.link) }
+      },
+      dismissButton = {
+        TextButton(onClick = { passphraseMode = null; passphraseInput = "" }) {
+          Text("Cancel", fontFamily = ReaderFonts.Ui, color = c.text)
+        }
+      },
+    )
   }
 }

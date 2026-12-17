@@ -40,10 +40,12 @@ class KeystoreWrap(ctx: Context) {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, wrapKey())
     val ct = cipher.doFinal(seckey)
-    prefs.edit()
-      .putString("ch_$channelId", Base64.encodeToString(ct, Base64.NO_WRAP))
-      .putString("iv_$channelId", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-      .apply()
+    check(
+      prefs.edit()
+        .putString("ch_$channelId", Base64.encodeToString(ct, Base64.NO_WRAP))
+        .putString("iv_$channelId", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+        .commit(),
+    ) { "failed to persist wrapped channel key" }
   }
 
   fun openChannelKey(channelId: String): ByteArray? {
@@ -58,6 +60,6 @@ class KeystoreWrap(ctx: Context) {
   }
 
   fun deleteChannelKey(channelId: String) {
-    prefs.edit().remove("ch_$channelId").remove("iv_$channelId").apply()
+    prefs.edit().remove("ch_$channelId").remove("iv_$channelId").commit()
   }
 }

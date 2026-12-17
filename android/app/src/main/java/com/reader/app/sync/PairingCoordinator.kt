@@ -268,6 +268,7 @@ class PairingCoordinator(
                 listOf(WRAP_KIND),
                 collectSecs,
                 channelSeckey,
+                closeOnEose = true,
               )
             }.getOrDefault(emptyList())
           }
@@ -337,13 +338,15 @@ class PairingCoordinator(
         return false
       }
       val staleChannelIds = withContext(Dispatchers.IO) {
-        db.channels().active().filter { it.channelId != channelId }.map { it.channelId }
+        db.channels().active()
+          .filter { it.channelId != channelId && it.trustedSenderPubkey == request.chromeDevicePubkey }
+          .map { it.channelId }
       }
       val promoted = withContext(Dispatchers.IO) {
         val updatedAt = System.currentTimeMillis()
         db.withTransaction {
           val result = db.channels().promoteAfterValidatedAck(channelId, updatedAt)
-          if (result == 1) db.channels().revokeOtherActive(channelId, updatedAt)
+          if (result == 1) db.channels().revokeOtherActiveForSender(channelId, request.chromeDevicePubkey, updatedAt)
           result
         }
       }

@@ -65,3 +65,25 @@ it("explicit receipt recovery refreshes only the manifest despite recent relay a
   });
   expect(sent.sort()).toEqual(["0:a", "0:b"]);
 });
+
+it("pipelines up to concurrency fragments in flight per relay without exceeding the cap", async () => {
+  let inFlight = 0;
+  let peak = 0;
+  const completed: number[] = [];
+  await publishFragments({
+    snapshot: { relays: ["a"], payloadCount: 8, progress: {} },
+    concurrency: 4,
+    current: async () => true,
+    send: async (index) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      inFlight--;
+      completed.push(index);
+      return { state: "OK_TRUE", at: 1000 };
+    },
+    checkpoint: async () => true,
+  });
+  expect(peak).toBe(4);
+  expect(completed.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+});

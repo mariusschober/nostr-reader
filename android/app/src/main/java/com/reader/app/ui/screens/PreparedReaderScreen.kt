@@ -162,9 +162,26 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   }, bottomBar = {
     Column {
       player()
-      if (pen) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+      if (pen) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         HighlightColor.entries.forEach { color ->
-          FilterChip(selected = selectedColor == color.name, onClick = { selectedColor = color.name }, label = { Text(color.label) })
+          val swatch = color.background(dark)
+          val selected = selectedColor == color.name
+          FilterChip(
+            selected = selected,
+            onClick = { selectedColor = color.name },
+            leadingIcon = {
+              Box(
+                Modifier
+                  .size(12.dp)
+                  .background(swatch, androidx.compose.foundation.shape.CircleShape),
+              )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = swatch,
+              selectedLabelColor = HighlightColor.text(dark),
+            ),
+            label = { Text(color.label) },
+          )
         }
       }
       Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -198,9 +215,14 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
           }
         }
       }
-      Text(doc?.title.orEmpty(), color = colors.text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp, 4.dp))
       val ready = prepared
       val text = content
+      val docTitle = doc?.title.orEmpty().trim()
+      val firstBodyLine = ready?.projection?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+      val bodyStartsWithTitle = docTitle.isNotEmpty() && firstBodyLine.equals(docTitle, ignoreCase = true)
+      if (docTitle.isNotEmpty() && !bodyStartsWithTitle) {
+        Text(docTitle, color = colors.text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp, 4.dp))
+      }
       if (failure != null) Text(failure!!, modifier = Modifier.padding(24.dp), color = colors.error)
       else if (ready == null || text == null) CircularProgressIndicator(Modifier.padding(24.dp))
       else {
@@ -217,7 +239,8 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
           }
         }
         val styleKey = listOf(ready, text, settings.font, settings.fontSizeSp, settings.margin, colors)
-        AndroidView(factory = { NativeArticleView(it).also { view = it } }, modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(), update = { native ->
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        AndroidView(factory = { NativeArticleView(it).also { view = it } }, modifier = Modifier.fillMaxSize().clipToBounds(), update = { native ->
           if (native.tag != styleKey) {
             native.display(id, ready.projection, text, settings, colors.text.toArgb(), colors.background.toArgb(), marginDp(settings.margin, false), initial)
             native.tag = styleKey
@@ -254,6 +277,18 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
             }
           }
         })
+        Box(
+          Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .height(20.dp)
+            .background(
+              androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(androidx.compose.ui.graphics.Color.Transparent, colors.background),
+              ),
+            ),
+        )
+        }
       }
     }
   }

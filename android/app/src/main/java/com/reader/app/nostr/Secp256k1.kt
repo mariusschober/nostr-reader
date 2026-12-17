@@ -93,8 +93,8 @@ object Secp256k1 {
   fun getPublicKey(seckey: ByteArray): ByteArray {
     val d = BigInteger(1, seckey)
     require(d > BigInteger.ZERO && d < N) { "bad seckey" }
-    var p = G.multiply(d).normalize()
-    if (!hasEvenY(p)) p = G.multiply(N.subtract(d)).normalize()
+    // Negating a point flips only y; the BIP-340 x-only coordinate is identical.
+    val p = G.multiply(d).normalize()
     return xBytes(p)
   }
 
@@ -124,7 +124,7 @@ object Secp256k1 {
     require(k0 != BigInteger.ZERO) { "derived nonce is zero" }
     val rPoint = G.multiply(k0).normalize()
     val k = if (hasEvenY(rPoint)) k0 else N.subtract(k0)
-    val r = xBytes(G.multiply(k).normalize())
+    val r = xBytes(rPoint)
     val e = BigInteger(1, taggedHash("BIP0340/challenge", r, pub, msg32)).mod(N)
     val s = k.add(e.multiply(d)).mod(N)
     val signature = r + to32(s)

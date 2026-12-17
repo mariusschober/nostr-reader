@@ -70,11 +70,7 @@ class MainActivity : ComponentActivity() {
     SyncWorker.schedule(this)
     lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
       repeatOnLifecycle(Lifecycle.State.STARTED) {
-        val receiving = ReaderSyncSession(applicationContext)
-        while (true) {
-          receiving.runOnce()
-          kotlinx.coroutines.delay(1000)
-        }
+        ReaderSyncSession(applicationContext).streamForeground()
       }
     }
     handleIncomingIntent(intent)
@@ -122,14 +118,14 @@ class MainActivity : ComponentActivity() {
 
 
       val windowColors = if (route is Route.Reader || route is Route.Rsvp) com.reader.app.ui.theme.readerColors(settings.background) else com.reader.app.ui.theme.appColors()
+      val lightBars = androidx.core.graphics.ColorUtils.calculateLuminance(windowColors.background.toArgb()) >= 0.5
       SideEffect {
         val bg = windowColors.background
         window.statusBarColor = bg.toArgb()
         window.navigationBarColor = bg.toArgb()
-        WindowCompat.getInsetsController(window, window.decorView)
-          .isAppearanceLightStatusBars =
-          windowColors.text == com.reader.app.ui.theme.Flexoki.Black
-        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = windowColors.text == com.reader.app.ui.theme.Flexoki.Black
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = lightBars
+        controller.isAppearanceLightNavigationBars = lightBars
       }
 
       suspend fun refresh() {
@@ -171,6 +167,44 @@ class MainActivity : ComponentActivity() {
           }
         }
       }
+      var pendingBackupPassphrase by remember { mutableStateOf<String?>(null) }
+      val backupCreator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+        val pass = pendingBackupPassphrase
+        pendingBackupPassphrase = null
+        if (uri == null || pass == null) return@rememberLauncherForActivityResult
+        lifecycleScope.launch {
+          try {
+            val blob = com.reader.app.data.LibraryBackup.exportEncrypted(db, pass.toCharArray())
+            withContext(Dispatchers.IO) {
+              contentResolver.openOutputStream(uri)?.use { it.write(blob) } ?: throw IllegalStateException("Cannot open destination")
+            }
+            Toast.makeText(this@MainActivity, "Encrypted backup saved", Toast.LENGTH_LONG).show()
+          } catch (e: Exception) {
+            Toast.makeText(this@MainActivity, "Backup failed: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
+          }
+        }
+      }
+      val backupRestorer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val pass = pendingBackupPassphrase
+        pendingBackupPassphrase = null
+        if (uri == null || pass == null) return@rememberLauncherForActivityResult
+        lifecycleScope.launch {
+          try {
+            val bytes = withContext(Dispatchers.IO) {
+              contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("Cannot read backup")
+            }
+            val summary = com.reader.app.data.LibraryBackup.importEncrypted(db, bytes, pass.toCharArray())
+            refresh()
+            Toast.makeText(
+              this@MainActivity,
+              "Restored ${summary.documentsRestored} articles & ${summary.highlightsRestored} highlights",
+              Toast.LENGTH_LONG,
+            ).show()
+          } catch (e: Exception) {
+            Toast.makeText(this@MainActivity, "Restore failed: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
+          }
+        }
+      }
 
       fun openTts(docId: String, projection: com.reader.app.core.RenderedProjection, from: SemanticCursor) {
         lifecycleScope.launch {
@@ -189,6 +223,7 @@ class MainActivity : ComponentActivity() {
           ctl.onState = { ttsState = it }
           ctl.load(units, from.blockId, settings.ttsSpeed, from.charOffset)
           ttsDocId = docId
+          com.reader.app.tts.TtsPlaybackService.attach(this@MainActivity, ctl)
           ctl.play()
         }
       }
@@ -235,6 +270,16 @@ class MainActivity : ComponentActivity() {
         is Route.Inbox, is Route.Archive -> InboxScreen(
           archiveMode = r == Route.Archive,
           onArchiveOpen = { go(Route.Archive) }, onArchiveBack = { stack.pop(); tick++ },
+          syncing = syncing,
+          onSyncNow = {
+            if (!syncing) {
+              syncing = true
+              lifecycleScope.launch {
+                try { withContext(Dispatchers.IO) { ReaderSyncSession(applicationContext).runOnce() } }
+                finally { syncing = false }
+              }
+            }
+          },
           listState = if (r == Route.Archive) archiveScrollState else mainScrollStates[selectedTab] ?: mainScrollStates.getValue(Triage.PRIORITY),
           lists = lists, minutes = minutesByList, settings = settings,
           readerMove = readerMove, onReaderMoveConsumed = { readerMove = null },
@@ -479,6 +524,14 @@ class MainActivity : ComponentActivity() {
             }
           },
           onExport = { lifecycleScope.launch { exportArchive() } },
+          onEncryptedBackup = { pass ->
+            pendingBackupPassphrase = pass
+            backupCreator.launch("reader-backup.readerbackup")
+          },
+          onEncryptedRestore = { pass ->
+            pendingBackupPassphrase = pass
+            backupRestorer.launch(arrayOf("*/*"))
+          },
           onSignerInfo = {
             Toast.makeText(this, "Random local keys by default. External signers only add provenance, never transport.", Toast.LENGTH_LONG).show()
           },
@@ -495,7 +548,6 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
-    SyncWorker.runNow(this)
     refreshTick.value++
   }
 
@@ -508,12 +560,26 @@ class MainActivity : ComponentActivity() {
     lifecycleScope.launch {
       try {
         val (text, subject) = Ingest.handleIntentText(intent) ?: return@launch
-        val id = if (text.startsWith("__HTML__")) {
-          Ingest.importHtml(this@MainActivity, text.removePrefix("__HTML__"), "android-share")
+        val sourceType = if (intent.action == Intent.ACTION_PROCESS_TEXT) "android-process-text" else "android-share"
+        if (text.startsWith("__HTML__")) {
+          Ingest.importHtml(this@MainActivity, text.removePrefix("__HTML__"), sourceType)
+          Toast.makeText(this@MainActivity, "Added to Reader", Toast.LENGTH_SHORT).show()
         } else {
-          Ingest.importPlainText(this@MainActivity, text, if (intent.action == Intent.ACTION_PROCESS_TEXT) "android-process-text" else "android-share", subject)
+          val shareUrl = com.reader.app.sync.ArticleExtractor.extractShareUrl(text)
+          if (shareUrl != null) {
+            Toast.makeText(this@MainActivity, "Fetching article…", Toast.LENGTH_SHORT).show()
+            val fetched = runCatching { Ingest.importUrl(this@MainActivity, shareUrl, sourceType, subject) }
+            if (fetched.isSuccess) {
+              Toast.makeText(this@MainActivity, "Article saved to Reader", Toast.LENGTH_SHORT).show()
+            } else {
+              Ingest.importPlainText(this@MainActivity, text, sourceType, subject)
+              Toast.makeText(this@MainActivity, "Saved link (couldn’t fetch page)", Toast.LENGTH_LONG).show()
+            }
+          } else {
+            Ingest.importPlainText(this@MainActivity, text, sourceType, subject)
+            Toast.makeText(this@MainActivity, "Added to Reader", Toast.LENGTH_SHORT).show()
+          }
         }
-        Toast.makeText(this@MainActivity, "Added to Reader", Toast.LENGTH_SHORT).show()
         refreshTick.value++
       } catch (e: Exception) {
         Toast.makeText(this@MainActivity, "Import failed", Toast.LENGTH_LONG).show()
@@ -569,13 +635,14 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun onStop() {
-    ttsController?.pause()
     runCatching { kotlinx.coroutines.runBlocking(Dispatchers.IO) { (application as com.reader.app.ReaderApp).progress.flush() } }
     super.onStop()
   }
 
   override fun onDestroy() {
     try {
+      ttsController?.pause()
+      com.reader.app.tts.TtsPlaybackService.detach(this)
       ttsEngine?.shutdown()
     } catch (e: Exception) {
     }
