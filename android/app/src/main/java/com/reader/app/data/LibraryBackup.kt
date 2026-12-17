@@ -45,11 +45,29 @@ data class BackupDocument(
 )
 
 @Serializable
+data class BackupLabel(
+  val labelId: String,
+  val name: String,
+  val normalized: String,
+  val createdAt: Long,
+  val updatedAt: Long,
+)
+
+@Serializable
+data class BackupDocumentLabel(
+  val documentId: String,
+  val labelId: String,
+  val createdAt: Long = 0L,
+)
+
+@Serializable
 data class BackupPayload(
   val version: Int = 1,
   val exportedAt: Long,
   val documents: List<BackupDocument>,
   val highlights: List<HighlightEntity>,
+  val labels: List<BackupLabel> = emptyList(),
+  val documentLabels: List<BackupDocumentLabel> = emptyList(),
 )
 
 data class RestoreSummary(
@@ -57,6 +75,7 @@ data class RestoreSummary(
   val documentsSkipped: Int,
   val highlightsRestored: Int,
   val highlightsSkipped: Int,
+  val labelsRestored: Int = 0,
 )
 
 /**
@@ -199,7 +218,23 @@ object LibraryBackup {
       highlights += page
       offset += page.size
     }
-    encryptPayload(BackupPayload(version = 1, exportedAt = System.currentTimeMillis(), documents = docs, highlights = highlights), passphrase)
+    val labels = db.labels().allLabels().map {
+      BackupLabel(it.labelId, it.name, it.normalized, it.createdAt, it.updatedAt)
+    }
+    val documentLabels = db.labels().allPairs().map {
+      BackupDocumentLabel(it.documentId, it.labelId)
+    }
+    encryptPayload(
+      BackupPayload(
+        version = 1,
+        exportedAt = System.currentTimeMillis(),
+        documents = docs,
+        highlights = highlights,
+        labels = labels,
+        documentLabels = documentLabels,
+      ),
+      passphrase,
+    )
   }
 
   suspend fun importEncrypted(db: ReaderDb, bytes: ByteArray, passphrase: CharArray): RestoreSummary = withContext(Dispatchers.IO) {
@@ -208,10 +243,13 @@ object LibraryBackup {
     var docsSkipped = 0
     var highlightsRestored = 0
     var highlightsSkipped = 0
+    var labelsRestored = 0
     db.withTransaction {
+      val verifiedDocIds = mutableMapOf<String, String>()
       for (doc in payload.documents) {
         val canonical = ReaderCore.canonicalize(doc.canonicalMarkdown)
         val verifiedId = ReaderCore.documentId(canonical)
+        verifiedDocIds[doc.documentId] = verifiedId
         if (db.documents().exists(verifiedId)) {
           docsSkipped++
           continue
@@ -253,7 +291,31 @@ object LibraryBackup {
         db.highlights().insert(quote)
         highlightsRestored++
       }
+      val resolvedLabelIds = mutableMapOf<String, String>()
+      for (label in payload.labels) {
+        val norm = LabelNorm.normalize(label.name) ?: continue
+        val display = LabelNorm.display(label.name) ?: continue
+        val existingId = db.labels().idForNormalized(norm)
+        if (existingId != null) {
+          resolvedLabelIds[label.labelId] = existingId
+        } else {
+          val id = label.labelId.takeIf { it.isNotBlank() && it.length <= 64 } ?: java.util.UUID.randomUUID().toString()
+          val row = db.labels().insertLabel(LabelEntity(id, display, norm, label.createdAt, label.updatedAt))
+          val finalId = db.labels().idForNormalized(norm)
+          if (finalId != null) {
+            resolvedLabelIds[label.labelId] = finalId
+            if (row != -1L) labelsRestored++
+          }
+        }
+      }
+      val now = System.currentTimeMillis()
+      for (pair in payload.documentLabels) {
+        val targetDocId = verifiedDocIds[pair.documentId] ?: pair.documentId
+        val targetLabelId = resolvedLabelIds[pair.labelId] ?: continue
+        if (!db.documents().exists(targetDocId)) continue
+        db.labels().assign(DocumentLabelEntity(targetDocId, targetLabelId, pair.createdAt.takeIf { it > 0L } ?: now))
+      }
     }
-    RestoreSummary(docsRestored, docsSkipped, highlightsRestored, highlightsSkipped)
+    RestoreSummary(docsRestored, docsSkipped, highlightsRestored, highlightsSkipped, labelsRestored)
   }
 }

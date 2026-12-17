@@ -28,11 +28,20 @@ object ObsidianExport {
   private fun yamlEscape(value: String): String =
     "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\""
 
+  fun sanitizeTag(label: String): String? {
+    val cleaned = label.trim().lowercase(java.util.Locale.ROOT)
+      .replace(Regex("[\\s/]+"), "-")
+      .replace(Regex("[^a-z0-9_-]"), "")
+      .trim('-')
+    return cleaned.takeIf { it.isNotEmpty() }
+  }
+
   fun renderArticleNote(
     sourceTitle: String,
     sourceUrl: String?,
     highlights: List<HighlightEntity>,
     exportedAtMillis: Long = System.currentTimeMillis(),
+    labels: List<String> = emptyList(),
   ): String {
     val sb = StringBuilder()
     sb.append("---\n")
@@ -42,7 +51,13 @@ object ObsidianExport {
     }
     sb.append("exported_at: ").append(isoFormatter.format(Instant.ofEpochMilli(exportedAtMillis))).append('\n')
     sb.append("highlights: ").append(highlights.size).append('\n')
-    sb.append("tags:\n  - reader\n  - highlights\n")
+    val tags = buildList {
+      add("reader")
+      add("highlights")
+      labels.mapNotNull(::sanitizeTag).forEach { if (it !in this) add(it) }
+    }
+    sb.append("tags:\n")
+    tags.forEach { sb.append("  - ").append(it).append('\n') }
     sb.append("---\n\n")
     sb.append("# ").append(sourceTitle).append("\n\n")
     if (!sourceUrl.isNullOrBlank()) {
@@ -63,7 +78,11 @@ object ObsidianExport {
     return sb.toString()
   }
 
-  fun buildZip(highlights: List<HighlightEntity>, exportedAtMillis: Long = System.currentTimeMillis()): ByteArray {
+  fun buildZip(
+    highlights: List<HighlightEntity>,
+    exportedAtMillis: Long = System.currentTimeMillis(),
+    labelsByDoc: Map<String, List<String>> = emptyMap(),
+  ): ByteArray {
     val grouped = highlights.groupBy { it.documentId }
     val out = ByteArrayOutputStream()
     val usedNames = mutableSetOf<String>()
@@ -75,7 +94,13 @@ object ObsidianExport {
           name = name.removeSuffix(".md") + " (${docId.take(6)}).md"
           usedNames.add(name.lowercase())
         }
-        val content = renderArticleNote(first.sourceTitle, first.sourceUrl, quotes, exportedAtMillis)
+        val content = renderArticleNote(
+          first.sourceTitle,
+          first.sourceUrl,
+          quotes,
+          exportedAtMillis,
+          labels = labelsByDoc[docId].orEmpty(),
+        )
         zip.putNextEntry(ZipEntry("Reader Highlights/$name"))
         zip.write(content.toByteArray(Charsets.UTF_8))
         zip.closeEntry()
@@ -93,6 +118,10 @@ object ObsidianExport {
       all += page
       offset += page.size
     }
-    all.size to buildZip(all)
+    val labelNameById = db.labels().allLabels().associate { it.labelId to it.name }
+    val labelsByDoc = db.labels().allPairs()
+      .groupBy({ it.documentId }, { labelNameById[it.labelId] })
+      .mapValues { (_, names) -> names.filterNotNull() }
+    all.size to buildZip(all, labelsByDoc = labelsByDoc)
   }
 }

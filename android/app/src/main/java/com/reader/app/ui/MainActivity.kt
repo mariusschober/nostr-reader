@@ -1183,7 +1183,8 @@ class MainActivity : ComponentActivity() {
       }
       val summary = com.reader.app.data.LibraryBackup.importEncrypted(db, bytes, passphrase)
       refreshTick.value++
-      feedback("Restored ${summary.documentsRestored} articles and ${summary.highlightsRestored} highlights.")
+      val labelNote = if (summary.labelsRestored > 0) ", ${summary.labelsRestored} labels" else ""
+      feedback("Restored ${summary.documentsRestored} articles, ${summary.highlightsRestored} highlights$labelNote.")
     } catch (e: kotlinx.coroutines.CancellationException) {
       throw e
     } catch (e: Exception) {

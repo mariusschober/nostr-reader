@@ -35,4 +35,53 @@ class BlossomBlobTest {
     assertTrue(auth.tags.contains(listOf("t", "upload")))
     assertTrue(auth.tags.contains(listOf("x", sha)))
   }
+
+  @Test fun blossomClientUploadsFetchesAndServesFromEncryptedDiskCache() {
+    assertEquals("https://blossom.example.com", BlossomBlob.normalizeServerUrl("https://blossom.example.com/"))
+    try {
+      BlossomBlob.normalizeServerUrl("http://blossom.example.com")
+      fail("http blossom server must be rejected")
+    } catch (_: IllegalArgumentException) {}
+    try {
+      BlossomBlob.normalizeServerUrl("https://localhost")
+      fail("localhost blossom server must be rejected")
+    } catch (_: IllegalArgumentException) {}
+
+    val server = okhttp3.mockwebserver.MockWebServer()
+    val cacheDir = java.nio.file.Files.createTempDirectory("blossom-cache-test").toFile()
+    try {
+      server.start()
+      server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(200).setBody("{}"))
+      val baseUrl = server.url("/").toString().trimEnd('/')
+      val client = com.reader.app.nostr.BlossomClient(okhttp3.OkHttpClient(), cacheDir, allowInsecureForTest = true)
+      val key = Secp256k1.randomPrivateKey()
+      val original = "offline encrypted figure bytes".toByteArray(Charsets.UTF_8)
+
+      val descriptor = client.upload(baseUrl, original, "image/png", key)
+      val putReq = server.takeRequest()
+      assertEquals("PUT", putReq.method)
+      assertEquals("/upload", putReq.path)
+      val authHeader = putReq.getHeader("Authorization")
+      assertNotNull(authHeader)
+      assertTrue(authHeader!!.startsWith("Nostr "))
+      val uploadedCiphertext = putReq.body.readByteArray()
+
+      // First fetch hits encrypted disk cache without making a network request.
+      assertArrayEquals(original, client.fetchAndDecrypt(descriptor))
+      assertEquals(1, server.requestCount)
+
+      // Deleting the local cache forces a network GET and re-populates cache.
+      cacheDir.listFiles()?.forEach { it.delete() }
+      server.enqueue(
+        okhttp3.mockwebserver.MockResponse()
+          .setResponseCode(200)
+          .setBody(okio.Buffer().write(uploadedCiphertext)),
+      )
+      assertArrayEquals(original, client.fetchAndDecrypt(descriptor))
+      assertEquals(2, server.requestCount)
+    } finally {
+      server.shutdown()
+      cacheDir.deleteRecursively()
+    }
+  }
 }

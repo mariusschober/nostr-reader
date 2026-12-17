@@ -29,15 +29,17 @@ class ObsidianExportTest {
     important = important,
   )
 
-  @Test fun renderArticleNoteIncludesFrontmatterAndBlockquotes() {
+  @Test fun renderArticleNoteIncludesFrontmatterLabelsAndBlockquotes() {
     val md = ObsidianExport.renderArticleNote(
       sourceTitle = "Quiet \"Reading\" Notes",
       sourceUrl = "https://example.com/essay",
       highlights = listOf(sampleQuote("h1", "doc1", "Quiet \"Reading\" Notes", "Line one\nLine two", important = true)),
       exportedAtMillis = 1_770_000_000_000L,
+      labels = listOf("Deep Reading", "AI / ML", "reader"),
     )
     assertTrue(md.startsWith("---\ntitle: \"Quiet \\\"Reading\\\" Notes\"\n"))
     assertTrue(md.contains("source: \"https://example.com/essay\""))
+    assertTrue(md.contains("tags:\n  - reader\n  - highlights\n  - deep-reading\n  - ai-ml\n"))
     assertTrue(md.contains("> Line one\n> Line two\n"))
     assertTrue(md.contains("yellow · important"))
   }

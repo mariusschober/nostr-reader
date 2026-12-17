@@ -1,6 +1,8 @@
 package com.reader.app
 
 import com.reader.app.data.BackupDocument
+import com.reader.app.data.BackupDocumentLabel
+import com.reader.app.data.BackupLabel
 import com.reader.app.data.BackupPayload
 import com.reader.app.data.HighlightEntity
 import com.reader.app.data.LibraryBackup
@@ -25,6 +27,7 @@ class LibraryBackupTest {
         list = "priority",
         createdAt = 1_770_000_000_000L,
         updatedAt = 1_770_000_000_000L,
+        finishedAt = 1_770_000_100_000L,
       ),
     ),
     highlights = listOf(
@@ -49,9 +52,15 @@ class LibraryBackupTest {
         important = true,
       ),
     ),
+    labels = listOf(
+      BackupLabel("lbl-1", "Deep Reading", "deep reading", 1_770_000_000_000L, 1_770_000_000_000L),
+    ),
+    documentLabels = listOf(
+      BackupDocumentLabel("a".repeat(64), "lbl-1", 1_770_000_000_000L),
+    ),
   )
 
-  @Test fun encryptedBackupRoundTripsDocumentsAndHighlights() {
+  @Test fun encryptedBackupRoundTripsDocumentsHighlightsAndLabels() {
     val payload = samplePayload()
     val blob = LibraryBackup.encryptPayload(payload, "correct horse battery staple".toCharArray())
     val restored = LibraryBackup.decryptPayload(blob, "correct horse battery staple".toCharArray())

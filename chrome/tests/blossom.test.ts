@@ -37,4 +37,36 @@ describe("Blossom encrypted blob layer (BUD-01/02)", () => {
     expect(auth.tags).toContainEqual(["t", "upload"]);
     expect(auth.tags).toContainEqual(["x", sha]);
   });
+
+  it("uploads via BUD-02 PUT /upload and fetches + decrypts cleanly", async () => {
+    const { normalizeBlossomServerUrl, uploadBlossomBlob, fetchBlossomBlob } = await import("../src/nostr/blossom.js");
+    expect(() => normalizeBlossomServerUrl("http://blossom.example.com")).toThrow();
+    expect(() => normalizeBlossomServerUrl("https://127.0.0.1")).toThrow();
+    expect(normalizeBlossomServerUrl("https://blossom.example.com/")).toBe("https://blossom.example.com");
+
+    const store = new Map<string, Uint8Array>();
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "PUT" && url === "https://blossom.example.com/upload") {
+        const auth = (init.headers as Record<string, string>)["Authorization"];
+        expect(auth?.startsWith("Nostr ")).toBe(true);
+        const raw = new Uint8Array(init.body as ArrayBuffer);
+        const eventJson = JSON.parse(atob(auth!.slice(6)));
+        expect(verifyEvent(eventJson)).toBe(true);
+        const sha = eventJson.tags.find((t: string[]) => t[0] === "x")?.[1];
+        store.set(`https://blossom.example.com/${sha}`, raw);
+        return new Response(JSON.stringify({ sha256: sha }), { status: 200 });
+      }
+      const hit = store.get(url);
+      if (hit) return new Response(hit.buffer as ArrayBuffer, { status: 200 });
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const seckey = generateSecretKey();
+    const original = new TextEncoder().encode("offline encrypted article figure");
+    const desc = await uploadBlossomBlob("https://blossom.example.com/", original, "image/png", seckey, mockFetch);
+    expect(desc.url).toBe(`https://blossom.example.com/${desc.sha256}`);
+    const recovered = await fetchBlossomBlob(desc, undefined, mockFetch);
+    expect(recovered).toEqual(original);
+  });
 });
