@@ -8,6 +8,7 @@ import androidx.room.withTransaction
 import com.reader.app.core.ReaderCore
 import com.reader.app.data.ChannelEntity
 import com.reader.app.data.ReaderDb
+import com.reader.app.nostr.NostrEvent
 import com.reader.app.nostr.RelayClient
 import com.reader.app.nostr.PairingProtocol
 import com.reader.app.nostr.READER_RELAY_WRITE_QUORUM
@@ -15,6 +16,7 @@ import com.reader.app.nostr.WRAP_KIND
 import com.reader.app.security.KeystoreWrap
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CancellationException
@@ -65,6 +67,21 @@ internal fun ackRetryDelayMillis(attempt: Int, transferId: String): Long {
 
 internal fun syncNeedsRetry(pairingPending: Boolean, ackPending: Boolean): Boolean =
   pairingPending || ackPending
+
+// The sockets deliver asynchronously. Close both queues only after the workers
+// have stopped, including on channel revocation or a foreground lifecycle change.
+internal suspend fun withForegroundQueues(
+  workers: suspend CoroutineScope.(Channel<NostrEvent>, Channel<Unit>) -> Unit,
+) {
+  val events = Channel<NostrEvent>(64)
+  val acknowledgments = Channel<Unit>(Channel.CONFLATED)
+  try {
+    coroutineScope { workers(events, acknowledgments) }
+  } finally {
+    events.cancel()
+    acknowledgments.cancel()
+  }
+}
 
 /** Background poll: rolling 10-day window, dedupe, assemble, ACK. No permanent socket. */
 class ReaderSyncSession(private val applicationContext: Context) {
@@ -269,10 +286,8 @@ class ReaderSyncSession(private val applicationContext: Context) {
               val lease = ChannelLease.acquire(ch, kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!)
               try {
                 lease.check(db)
-                val intakeQueue = Channel<com.reader.app.nostr.NostrEvent>(64)
-                val ackSignals = Channel<Unit>(Channel.CONFLATED)
-                coroutineScope {
-                  val acknowledger = launch(Dispatchers.IO) {
+                withForegroundQueues { intakeQueue, ackSignals ->
+                  launch(Dispatchers.IO) {
                     for (signal in ackSignals) {
                       runCatching { ackDispatcher.dispatch(ch, seckey, relayList, lease) }
                     }
@@ -287,29 +302,24 @@ class ReaderSyncSession(private val applicationContext: Context) {
                     }
                   }
                   consumer.invokeOnCompletion { intakeQueue.cancel() }
-                  try {
-                    for (url in relayList) {
-                      launch(Dispatchers.IO) {
-                        var backoffMs = 5_000L
-                        while (true) {
-                          val since = (System.currentTimeMillis() / 1000) - 172800L
-                          try {
-                            lease.check(db)
-                            relays.stream(url, ch.receiverPubkey, since, listOf(WRAP_KIND), seckey) { event ->
-                              intakeQueue.trySend(event)
-                            }
-                            backoffMs = 5_000L
-                          } catch (error: CancellationException) { throw error }
-                          catch (_: Exception) {
-                            kotlinx.coroutines.delay(backoffMs)
-                            backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
+                  for (url in relayList) {
+                    launch(Dispatchers.IO) {
+                      var backoffMs = 5_000L
+                      while (true) {
+                        val since = (System.currentTimeMillis() / 1000) - 172800L
+                        try {
+                          lease.check(db)
+                          relays.stream(url, ch.receiverPubkey, since, listOf(WRAP_KIND), seckey) { event ->
+                            intakeQueue.trySend(event)
                           }
+                          backoffMs = 5_000L
+                        } catch (error: CancellationException) { throw error }
+                        catch (_: Exception) {
+                          kotlinx.coroutines.delay(backoffMs)
+                          backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
                         }
                       }
                     }
-                  } finally {
-                    intakeQueue.close()
-                    ackSignals.close()
                   }
                 }
               } finally {

@@ -1,6 +1,11 @@
 package com.reader.app
 
 import com.reader.app.nostr.*
+import com.reader.app.sync.withForegroundQueues
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -17,6 +22,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 
 class RelayReceiveTest {
+  @Test fun foregroundQueuesAcceptLateEventsAndCloseOnCancellation() = runBlocking {
+    val ready = CompletableDeferred<Channel<NostrEvent>>()
+    val acknowledged = CompletableDeferred<Unit>()
+    val session = launch {
+      withForegroundQueues { events, signals ->
+        launch { for (event in events) signals.send(Unit) }
+        launch { for (signal in signals) acknowledged.complete(Unit) }
+        ready.complete(events)
+      }
+    }
+    withTimeout(5_000) {
+      val events = ready.await()
+      val event = NostrEvent("id", "sender", 1, 1059, emptyList(), "fixture", "sig")
+      assertTrue(events.trySend(event).isSuccess)
+      acknowledged.await()
+      session.cancelAndJoin()
+      assertTrue(events.trySend(event).isClosed)
+    }
+  }
+
   @Test fun rollingWindowRepeatsCappedPrefixWithoutHistoryCoverage() {
     val server = MockWebServer()
     val key = Secp256k1.randomPrivateKey()
