@@ -130,7 +130,9 @@ object NostrCodec {
     val wrapPubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(wrapKey))
     val wrapCk = Nip44.getConversationKey(wrapKey, Secp256k1.hexToBytes(recipientPubkeyHex))
     val wrapContent = Nip44.encrypt(seal.toJson(), wrapCk)
-    val exp = now + expireSecs
+    val maxJitter = if (expireSecs >= 600L) minOf(expireSecs / 4L, 43200L).toInt() else 0
+    val jitterSecs = if (maxJitter > 0) random.nextInt(maxJitter).toLong() else 0L
+    val exp = now + expireSecs - jitterSecs
     val wrap = signEvent(
       wrapPubkey, now - randomDelaySecs(), wrapKind,
       listOf(listOf("p", recipientPubkeyHex), listOf("expiration", exp.toString())), wrapContent, wrapKey,
@@ -585,7 +587,7 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     return publishDetailed(url, event, timeoutSecs, authSeckey).accepted
   }
 
-  /** Subscribe with a rolling-window filter; collects EVENTs for [collectSecs]. */
+  /** Subscribe with a rolling-window filter; collects EVENTs for [collectSecs] or until EOSE when [closeOnEose] or [until] is set. */
   fun subscribe(
     url: String,
     recipientPubkey: String,
@@ -595,6 +597,7 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     authSeckey: ByteArray? = null,
     until: Long? = null,
     limit: Int = 256,
+    closeOnEose: Boolean = false,
     onEvent: ((NostrEvent) -> Unit)? = null,
   ): List<NostrEvent> {
     val out = Collections.synchronizedList(mutableListOf<NostrEvent>())
@@ -643,7 +646,10 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
               out.add(event)
             }
           } else if (arr.size >= 2 && arr[0].jsonPrimitive.content == "EOSE") {
-            if (arr[1].jsonPrimitive.content == subId) { eose.set(true); if (until != null) latch.countDown() }
+            if (arr[1].jsonPrimitive.content == subId) {
+              eose.set(true)
+              if (closeOnEose || until != null) latch.countDown()
+            }
           } else if (
             arr.size >= 2 && arr[0].jsonPrimitive.content == "AUTH" && authSeckey != null
           ) {
@@ -688,7 +694,9 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
         latch.countDown()
       }
       override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-        failure.compareAndSet(null, "subscription connection closed")
+        if (!((closeOnEose || until != null) && eose.get())) {
+          failure.compareAndSet(null, "subscription connection closed")
+        }
         latch.countDown()
         webSocket.close(code, null)
       }
@@ -699,6 +707,91 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
       if (!eose.get()) throw java.io.IOException("subscription coverage unconfirmed")
       return synchronized(out) { out.toList() }
     } finally {
+      ws.send("[\"CLOSE\",\"$subId\"]")
+      ws.close(1000, null)
+      ws.cancel()
+    }
+  }
+
+  /** Persistent live foreground subscription. Suspends until cancelled or relay closes. */
+  suspend fun stream(
+    url: String,
+    recipientPubkey: String,
+    since: Long,
+    kinds: List<Int>,
+    authSeckey: ByteArray? = null,
+    onEvent: (NostrEvent) -> Unit,
+  ) = kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+    val subId = "reader-live-" + SecureRandom().nextInt(1_000_000)
+    val authEventId = AtomicReference<String?>(null)
+    val authPending = AtomicBoolean(false)
+    val authenticated = AtomicBoolean(false)
+    var authChallenge: String? = null
+    val filter = buildJsonObject {
+      put("kinds", buildJsonArray { kinds.forEach { add(it) } })
+      put("#p", buildJsonArray { add(recipientPubkey) })
+      put("since", since)
+    }
+    val ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+      private fun request(webSocket: WebSocket) {
+        webSocket.send("[\"REQ\",\"$subId\",${filter}]")
+      }
+      override fun onOpen(webSocket: WebSocket, response: Response) {
+        request(webSocket)
+      }
+      override fun onMessage(webSocket: WebSocket, text: String) {
+        val bytes = text.toByteArray(Charsets.UTF_8).size
+        if (bytes > MAX_RELAY_FRAME_BYTES) {
+          webSocket.close(1009, "frame too large")
+          if (cont.isActive) cont.resumeWith(Result.failure(java.io.IOException("frame too large")))
+          return
+        }
+        try {
+          val arr = StrictJson.parse(text).jsonArray
+          val type = arr.firstOrNull()?.jsonPrimitive?.content
+          if (type == "EVENT" && arr.size >= 3 && arr[1].jsonPrimitive.content == subId) {
+            val event = NostrCodec.parseEvent(arr[2].toString())
+            require(event.tags.size <= 16 && event.tags.all { it.size <= 4 }) { "event tag budget exceeded" }
+            onEvent(event)
+          } else if (type == "AUTH" && arr.size >= 2 && authSeckey != null) {
+            val challenge = arr[1].jsonPrimitive.content
+            require(authChallenge == null || authChallenge == challenge) { "authentication challenge changed" }
+            authChallenge = challenge
+            if (!authPending.compareAndSet(false, true)) return
+            val auth = runCatching { authEvent(url, challenge, authSeckey) }.getOrNull()
+            if (auth == null) {
+              webSocket.close(1002, "invalid auth challenge")
+              if (cont.isActive) cont.resumeWith(Result.failure(java.io.IOException("invalid auth challenge")))
+            } else {
+              authEventId.set(auth.id)
+              webSocket.send("[\"AUTH\",${auth.toJson()}]")
+            }
+          } else if (type == "OK" && arr.size >= 3 && arr[1].jsonPrimitive.content == authEventId.get()) {
+            if (arr[2].jsonPrimitive.boolean) {
+              if (authenticated.compareAndSet(false, true)) request(webSocket)
+            } else {
+              webSocket.close(1000, "auth rejected")
+              if (cont.isActive) cont.resumeWith(Result.failure(java.io.IOException("auth rejected")))
+            }
+          } else if (type == "CLOSED" && arr.size >= 2 && arr[1].jsonPrimitive.content == subId) {
+            val reason = arr.getOrNull(2)?.jsonPrimitive?.content.orEmpty()
+            if (authSeckey == null || authenticated.get() || !reason.contains("auth-required", ignoreCase = true)) {
+              if (cont.isActive) cont.resumeWith(Result.failure(java.io.IOException("subscription closed")))
+            }
+          }
+        } catch (_: Exception) {
+          // Ignore malformed individual frames without tearing down healthy stream.
+        }
+      }
+      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        webSocket.close(code, null)
+        if (cont.isActive) cont.resumeWith(Result.failure(java.io.IOException("stream closed")))
+      }
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        if (cont.isActive) cont.resumeWith(Result.failure(t))
+      }
+    })
+    cont.invokeOnCancellation {
       ws.send("[\"CLOSE\",\"$subId\"]")
       ws.close(1000, null)
       ws.cancel()

@@ -198,6 +198,21 @@ abstract class DocumentDao {
   @Query("SELECT documentId, title FROM documents ORDER BY createdAt")
   abstract suspend fun allIdTitles(): List<DocumentIdTitle>
 
+  @Query("""
+    SELECT DISTINCT d.documentId, d.title, d.sourceType, d.sourceName, d.sourceUrl, d.wordCount, d.state, d.list, d.progressFraction, d.createdAt, d.updatedAt, d.finishedAt, d.lastOpenedAt,
+      (SELECT COUNT(*) FROM highlights WHERE highlights.documentId = d.documentId) AS highlightCount
+    FROM documents d
+    WHERE d.title LIKE :pattern ESCAPE '\'
+       OR COALESCE(d.sourceName, '') LIKE :pattern ESCAPE '\'
+       OR COALESCE(d.author, '') LIKE :pattern ESCAPE '\'
+       OR d.sourceType LIKE :pattern ESCAPE '\'
+       OR EXISTS (SELECT 1 FROM document_content dc WHERE dc.documentId = d.documentId AND dc.text LIKE :pattern ESCAPE '\')
+       OR EXISTS (SELECT 1 FROM highlights h WHERE h.documentId = d.documentId AND h.quote LIKE :pattern ESCAPE '\')
+    ORDER BY d.createdAt DESC, d.documentId ASC
+    LIMIT 100
+  """)
+  abstract suspend fun searchFullText(pattern: String): List<DocumentSummary>
+
   @Query("SELECT * FROM documents WHERE documentId = :id LIMIT 1")
   abstract fun observeMetadata(id: String): Flow<DocumentEntity?>
 
@@ -354,6 +369,19 @@ interface ChannelDao {
     active().filter { it.channelId != keepId }.forEach { com.reader.app.sync.ChannelLease.revoke(it.channelId) }
     return revoked
   }
+
+  @Query("UPDATE channels SET state = 'revoked', revokedAt = :now, updatedAt = :now WHERE channelId != :keepId AND trustedSenderPubkey = :senderPubkey AND revokedAt IS NULL AND state = 'active'")
+  suspend fun revokeOtherActiveForSenderStored(keepId: String, senderPubkey: String, now: Long): Int
+
+  suspend fun revokeOtherActiveForSender(keepId: String, senderPubkey: String, now: Long): Int {
+    active().filter { it.channelId != keepId && it.trustedSenderPubkey == senderPubkey }.forEach { com.reader.app.sync.ChannelLease.revoke(it.channelId) }
+    val revoked = revokeOtherActiveForSenderStored(keepId, senderPubkey, now)
+    active().filter { it.channelId != keepId && it.trustedSenderPubkey == senderPubkey }.forEach { com.reader.app.sync.ChannelLease.revoke(it.channelId) }
+    return revoked
+  }
+
+  @Query("SELECT * FROM channels WHERE revokedAt IS NULL AND protocolVersion = 2 AND state = 'active' ORDER BY createdAt ASC")
+  fun observeActive(): Flow<List<ChannelEntity>>
 
   @Query("SELECT * FROM channels WHERE revokedAt IS NULL AND protocolVersion = 2 AND state != 'active' AND pendingExpiresAt IS NOT NULL AND pendingExpiresAt <= :nowSecs")
   suspend fun expiredPending(nowSecs: Long): List<ChannelEntity>

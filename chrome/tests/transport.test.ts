@@ -105,6 +105,34 @@ describe("NIP-59 roundtrip", () => {
       expectedSenderPubkey: getPublicKey(sender),
     })).rejects.toThrow(/bad wrap kind/);
   });
+
+  it("jitters NIP-40 expiration on long-lived wrappers so creation time cannot be inverted", async () => {
+    const sender = generateSecretKey();
+    const recipient = generateSecretKey();
+    const recipientPubkey = getPublicKey(recipient);
+    const expirations = new Set<number>();
+    const before = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < 6; i++) {
+      const { wrap } = await sealAndWrap({
+        senderSeckey: sender,
+        recipientPubkey,
+        payload: { protocol: "reader/2", type: "ping" },
+      });
+      const outer = wrap as { tags: string[][] };
+      const expTag = outer.tags.find((t) => t[0] === "expiration");
+      expect(expTag).toBeDefined();
+      const exp = Number(expTag![1]);
+      expect(exp).toBeGreaterThanOrEqual(before + 6 * 86400 - 5);
+      expect(exp).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 7 * 86400 + 5);
+      expirations.add(exp);
+      await expect(unwrapAndVerify({
+        wrap: wrap as never,
+        recipientSeckey: recipient,
+        expectedSenderPubkey: getPublicKey(sender),
+      })).resolves.toMatchObject({ type: "ping" });
+    }
+    expect(expirations.size).toBeGreaterThan(1);
+  });
 });
 
 describe("nostr-tools 2.7.1 relay publication contract", () => {

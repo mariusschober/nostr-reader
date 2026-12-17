@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -192,7 +193,7 @@ class ReaderSyncSession(private val applicationContext: Context) {
                 try {
                   lease.check(db)
                   runInterruptible {
-                    relays.subscribe(url, receiverPubkey, since, listOf(WRAP_KIND), 20, seckey) { event ->
+                    relays.subscribe(url, receiverPubkey, since, listOf(WRAP_KIND), 20, seckey, closeOnEose = true) { event ->
                       // Bounded send; cancellation of this scope cancels the
                       // queue and runInterruptible closes each socket in finally.
                       runBlocking { intakeQueue.send(event) }
@@ -203,9 +204,11 @@ class ReaderSyncSession(private val applicationContext: Context) {
                 } catch (_: Exception) { false }
               }
             }.awaitAll().let { results ->
-              healthyConnections += results.count { it }
+              val okCount = results.count { it }
+              healthyConnections += okCount
               failedConnections += results.count { !it }
-              if (results.any { !it }) receiveFailed = true
+              val requiredQuorum = minOf(READER_RELAY_WRITE_QUORUM, relayList.size)
+              if (okCount < requiredQuorum) receiveFailed = true
             }
           } finally {
             intakeQueue.close()
@@ -233,6 +236,89 @@ class ReaderSyncSession(private val applicationContext: Context) {
       runCatching { recordHealth("Sync could not finish. Reader will retry.") }
       true
     }
+  }
+
+  /**
+   * Live foreground sync: runs one immediate catch-up, then holds persistent
+   * streaming WebSocket subscriptions for all active channels until cancelled.
+   * Automatically reconnects on drop and reacts to channel pair/revoke changes.
+   */
+  suspend fun streamForeground() {
+    val db = ReaderDb.get(applicationContext)
+    val keys = KeystoreWrap(applicationContext)
+    val relays = applicationContext.readerRelayClient()
+    runOnce()
+    kotlinx.coroutines.flow.flow {
+      var lastSignature: List<Pair<String, String>>? = null
+      db.channels().observeActive().collect { list ->
+        val sig = list.map { it.channelId to it.relaysJson }
+        if (sig != lastSignature) {
+          lastSignature = sig
+          emit(list)
+        }
+      }
+    }.collectLatest { channels ->
+        if (channels.isEmpty()) return@collectLatest
+        coroutineScope {
+          val tm = TransferManager(db)
+          val ackDispatcher = AckDispatcher(db, tm, relays)
+          for (ch in channels) {
+            val seckey = openActiveChannelKeyOrRevoke(db, keys, ch) ?: continue
+            val relayList = runCatching { validatedChannelRelays(ch, seckey) }.getOrNull() ?: continue
+            launch(Dispatchers.IO) {
+              val lease = ChannelLease.acquire(ch, kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!)
+              try {
+                lease.check(db)
+                val intakeQueue = Channel<com.reader.app.nostr.NostrEvent>(64)
+                val ackSignals = Channel<Unit>(Channel.CONFLATED)
+                coroutineScope {
+                  val acknowledger = launch(Dispatchers.IO) {
+                    for (signal in ackSignals) {
+                      runCatching { ackDispatcher.dispatch(ch, seckey, relayList, lease) }
+                    }
+                  }
+                  val consumer = launch(Dispatchers.IO) {
+                    for (ev in intakeQueue) {
+                      try {
+                        val intake = tm.ingestForSync(ev, ch.channelId, ch.trustedSenderPubkey, seckey) { lease.check(db) }
+                        if (intake != null) ackSignals.trySend(Unit)
+                      } catch (error: CancellationException) { throw error }
+                      catch (_: Exception) { }
+                    }
+                  }
+                  consumer.invokeOnCompletion { intakeQueue.cancel() }
+                  try {
+                    for (url in relayList) {
+                      launch(Dispatchers.IO) {
+                        var backoffMs = 5_000L
+                        while (true) {
+                          val since = (System.currentTimeMillis() / 1000) - 172800L
+                          try {
+                            lease.check(db)
+                            relays.stream(url, ch.receiverPubkey, since, listOf(WRAP_KIND), seckey) { event ->
+                              intakeQueue.trySend(event)
+                            }
+                            backoffMs = 5_000L
+                          } catch (error: CancellationException) { throw error }
+                          catch (_: Exception) {
+                            kotlinx.coroutines.delay(backoffMs)
+                            backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
+                          }
+                        }
+                      }
+                    }
+                  } finally {
+                    intakeQueue.close()
+                    ackSignals.close()
+                  }
+                }
+              } finally {
+                lease.close()
+              }
+            }
+          }
+        }
+      }
   }
 
 }

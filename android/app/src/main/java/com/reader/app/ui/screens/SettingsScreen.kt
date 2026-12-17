@@ -22,6 +22,7 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
   onSignerInfo: () -> Unit, onSettingsChange: (ReaderSettings) -> Unit,
   syncHealth: com.reader.app.data.SyncHealthEntity?, syncing: Boolean, onSync: () -> Unit,
   libraryStats: LibraryStats? = null, onLabels: () -> Unit = {}, onConnect: () -> Unit = {},
+  onEncryptedBackup: (String) -> Unit = {}, onEncryptedRestore: (String) -> Unit = {}, onObsidianExport: () -> Unit = {},
 ) {
   BackHandler(onBack = onBack)
   val c = appColors()
@@ -30,6 +31,8 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
   var advanced by remember { mutableStateOf(false) }
   var appearance by remember { mutableStateOf(false) }
   var disconnect by remember { mutableStateOf<String?>(null) }
+  var passphraseMode by remember { mutableStateOf<String?>(null) }
+  var passphraseInput by remember { mutableStateOf("") }
   Surface(color = c.background, contentColor = c.text, modifier = Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
       DestinationHeader(title = "Settings")
@@ -69,9 +72,14 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
         TextButton(enabled = !syncing, onClick = onSync) { Text(if (syncing) "Checking…" else "Check for articles") }
       }
       HorizontalDivider(color = c.divider)
-      Text("Export", style = MaterialTheme.typography.titleMedium)
-      Text("Export saved articles and highlights as files in a ZIP. This is not a full backup of settings, keys or connected devices.", color = c.secondary)
-      TextButton(onClick = onExport) { Text("Export articles & highlights") }
+      Text("Export & Backup", style = MaterialTheme.typography.titleMedium)
+      Text("Export saved articles and highlights as plain files, Obsidian Markdown notes, or a passphrase-encrypted .readerbackup. Device keys are never exported.", color = c.secondary)
+      TextButton(onClick = onExport) { Text("Export articles & highlights (ZIP)") }
+      TextButton(onClick = onObsidianExport) { Text("Export Obsidian highlights (.md ZIP)") }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { passphraseInput = ""; passphraseMode = "backup" }) { Text("Encrypted backup") }
+        TextButton(onClick = { passphraseInput = ""; passphraseMode = "restore" }) { Text("Restore backup") }
+      }
       HorizontalDivider(color = c.divider)
       Text("About Reader", style = MaterialTheme.typography.titleMedium)
       Text("A quiet place for things worth reading. Your saved text and highlights are available on this device.", color = c.secondary)
@@ -96,4 +104,37 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
     text = { Text("This Chrome connection will no longer send articles to Reader. Saved articles and highlights stay on this device. Reconnect with a new code to resume sending.") },
     confirmButton = { TextButton(onClick = { disconnect = null; onRevokeChannel(id) }) { Text("Disconnect") } },
     dismissButton = { TextButton(onClick = { disconnect = null }) { Text("Keep connected") } }) }
+  passphraseMode?.let { mode ->
+    val isBackup = mode == "backup"
+    AlertDialog(
+      onDismissRequest = { passphraseMode = null; passphraseInput = "" },
+      title = { Text(if (isBackup) "Encrypted backup passphrase" else "Restore encrypted backup") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(if (isBackup) "Choose a passphrase (at least 8 characters) to encrypt your library with AES-256-GCM." else "Enter the passphrase used when creating this .readerbackup file.")
+          OutlinedTextField(
+            value = passphraseInput,
+            onValueChange = { passphraseInput = it },
+            label = { Text("Passphrase") },
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          enabled = passphraseInput.length >= 8,
+          onClick = {
+            val pass = passphraseInput
+            passphraseMode = null
+            passphraseInput = ""
+            if (isBackup) onEncryptedBackup(pass) else onEncryptedRestore(pass)
+          },
+        ) { Text(if (isBackup) "Choose file…" else "Pick backup…") }
+      },
+      dismissButton = {
+        TextButton(onClick = { passphraseMode = null; passphraseInput = "" }) { Text("Cancel") }
+      },
+    )
+  }
 }

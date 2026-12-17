@@ -151,7 +151,7 @@ private fun PenDock(
                   )
                 }
               }
-              Text(pres.label, style = MaterialTheme.typography.labelSmall, color = colors.text, maxLines = 1)
+              Text(pres.label, style = MaterialTheme.typography.labelSmall, color = colors.text, maxLines = 1, softWrap = false)
             }
           }
         }

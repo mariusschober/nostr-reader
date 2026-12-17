@@ -72,9 +72,10 @@ fun RsvpScreen(
     while (isActive && i < tokens.size) {
       if (!playing) break
       val t = tokens[i]
+      val isParagraphBreak = i > 0 && tokens[i].blockId != tokens[i - 1].blockId
       // Absolute-deadline scheduling: sleep only the remaining time so
       // frame/overhead costs never accumulate into drift.
-      sched.delayFor(t, paragraphBreak = false)
+      sched.delayFor(t, paragraphBreak = isParagraphBreak)
       val wait = (sched.deadline() - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
       if (wait > 0) delay(wait)
       if (!isActive || !playing) break
@@ -85,6 +86,9 @@ fun RsvpScreen(
       playing = false
     }
   }
+
+  val progress = if (tokens.size > 1) (index.toFloat() / (tokens.size - 1)).coerceIn(0f, 1f) else 0f
+  val remainingMins = (((tokens.size - index).coerceAtLeast(0) + wpm - 1) / wpm.coerceAtLeast(1))
 
   Scaffold(containerColor = c.background) { pad ->
     Box(
@@ -97,15 +101,30 @@ fun RsvpScreen(
           TextButton(onClick = { onExit(cursorOf(tokens, index)) }) { Text("Exit", color = c.text) }
         }
       } else if (playing) {
-        FocalWord(token = token.text, font = font, colors = c)
-        Text(
-          "${index + 1} / ${tokens.size}", fontFamily = ReaderFonts.Ui,
-          fontSize = 12.sp, color = c.secondary,
-          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
-        )
-      } else if (token != null) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        FocalReticle(colors = c) {
           FocalWord(token = token.text, font = font, colors = c)
+        }
+        Column(
+          modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(2.dp),
+            color = c.focal,
+            trackColor = c.divider,
+          )
+          Spacer(Modifier.height(8.dp))
+          Text(
+            "${index + 1} / ${tokens.size} · ~${remainingMins}m left",
+            fontFamily = ReaderFonts.Ui, fontSize = 12.sp, color = c.secondary,
+          )
+        }
+      } else {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          FocalReticle(colors = c) {
+            FocalWord(token = token.text, font = font, colors = c)
+          }
           Spacer(Modifier.height(32.dp))
           Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { onExit(cursorOf(tokens, index)) }) { Text("Exit", color = c.text, fontFamily = ReaderFonts.Ui) }
@@ -116,7 +135,7 @@ fun RsvpScreen(
             ) { Text("Play", fontFamily = ReaderFonts.Ui) }
             TextButton(onClick = { index = (index + 10).coerceAtMost(tokens.size - 1) }) { Text("+10", color = c.text, fontFamily = ReaderFonts.Ui) }
           }
-          Text("$wpm WPM", fontFamily = ReaderFonts.Ui, color = c.secondary)
+          Text("$wpm WPM · ~${remainingMins}m left", fontFamily = ReaderFonts.Ui, color = c.secondary)
           Slider(
             value = wpm.toFloat(), onValueChange = { wpm = it.toInt(); onWpm(wpm) },
             valueRange = 100f..1200f, steps = 43,
@@ -126,6 +145,23 @@ fun RsvpScreen(
         }
       }
     }
+  }
+}
+
+@Composable
+private fun FocalReticle(colors: com.reader.app.ui.theme.ReaderColors, content: @Composable () -> Unit) {
+  Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    HorizontalDivider(color = colors.divider, thickness = 1.dp)
+    Box(Modifier.width(1.5.dp).height(8.dp).align(Alignment.CenterHorizontally)) {
+      HorizontalDivider(color = colors.focal, thickness = 8.dp)
+    }
+    Spacer(Modifier.height(8.dp))
+    content()
+    Spacer(Modifier.height(8.dp))
+    Box(Modifier.width(1.5.dp).height(8.dp).align(Alignment.CenterHorizontally)) {
+      HorizontalDivider(color = colors.focal, thickness = 8.dp)
+    }
+    HorizontalDivider(color = colors.divider, thickness = 1.dp)
   }
 }
 

@@ -127,6 +127,46 @@ class ReaderDbMigrationInstrumentedTest {
     }
   }
 
+  @Test fun versionEightToThirteenChainPreservesDocumentsAndHighlights() {
+    val name = "unified-v8-v13"
+    migrationHelper.createDatabase(name, 8).apply {
+      execSQL("""INSERT INTO documents(documentId, title, sourceType, capturedAt, canonicalMarkdown,
+        wordCount, parserVersion, state, list, progressCharOffset, progressFraction, lastOpenedAt, createdAt, updatedAt)
+        VALUES ('doc-v8','Legacy Article','web',10,'',5,2,'unread','inbox',0,0.0,0,10,10)""")
+      execSQL("""INSERT INTO document_content(documentId, part, text, startUtf16, endUtf16)
+        VALUES ('doc-v8', 0, '# Legacy Article\n\nBody text.', 0, 29)""")
+      execSQL("""INSERT INTO highlights(id, documentId, quote, sourceTitle, sourceUrl, createdAt, updatedAt,
+        startBlockId, startOffset, endBlockId, endOffset, projectionVersion, canonicalStart, canonicalEnd,
+        prefixContext, suffixContext, color, important, reviewCount, lastReviewedAt, revision)
+        VALUES ('hl-v8','doc-v8','Body text','Legacy Article',NULL,10,10,'p1',0,'p1',9,1,18,27,'','','yellow',1,0,NULL,1)""")
+      close()
+    }
+    migrationHelper.runMigrationsAndValidate(
+      name, 13, true,
+      MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
+    ).close()
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = Room.databaseBuilder(context, ReaderDb::class.java, name)
+      .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+      .build()
+    try {
+      runBlocking {
+        val doc = db.documents().byId("doc-v8")
+        assertNotNull(doc)
+        assertEquals("Legacy Article", doc!!.title)
+        assertEquals("# Legacy Article\n\nBody text.", doc.canonicalMarkdown)
+        assertNull(doc.finishedAt)
+        val hl = db.highlights().byId("hl-v8")
+        assertNotNull(hl)
+        assertEquals("Body text", hl!!.quote)
+        assertTrue(hl.important)
+      }
+    } finally {
+      db.close()
+      context.deleteDatabase(name)
+    }
+  }
+
   private fun channel(id: String, state: String, createdAt: Long): ChannelEntity = ChannelEntity(
     channelId = id,
     receiverPubkey = "11".repeat(32),

@@ -475,6 +475,7 @@ async function publishTransfer(
     try {
       await publishFragments({
         refreshManifest: force && snapshot.status === "awaiting_device",
+        concurrency: 4,
         snapshot: { relays: snapshot.relays, payloadCount: snapshot.chunks.length + 1, progress: snapshot.fragmentProgress ?? {} },
         current,
         send: async (index, relay) => {

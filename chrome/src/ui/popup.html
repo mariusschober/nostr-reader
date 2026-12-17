@@ -1,18 +1,35 @@
-<!doctype html><html><head><meta charset="utf-8"><style>
-body{font-family:system-ui;background:#FFFCF0;color:#100F0F;min-width:260px;padding:14px}
-.ok{color:#66800B}.warn{color:#BC5215}.err{color:#AF3029}
-button{background:#100F0F;color:#FFFCF0;border:0;border-radius:6px;padding:8px 12px;cursor:pointer}
-</style></head><body>
-<h3>Reader</h3>
-<div id="status">Checking…</div>
-<p><button id="open">Setup / Pairing</button></p>
-<p><button id="retry">Retry pending</button></p>
-<script type="module">
-const s = await chrome.runtime.sendMessage({kind:"reader-status"});
-document.getElementById("status").innerHTML = s.paired
-  ? `<span class="ok">Connected</span> · ${s.relays.length} relays · ${s.pending} pending · ${s.delivery.delivered} delivered recently · ${s.delivery.failed} failed`
-  : `<span class="warn">Not paired</span> — scan with Reader on Android`;
-document.getElementById("open").onclick = () => chrome.tabs.create({url: chrome.runtime.getURL("src/ui/pairing.html")});
-document.getElementById("retry").onclick = async () => { await chrome.runtime.sendMessage({kind:"reader-retry"}); location.reload(); };
-</script>  <script type="module" src="./theme.ts"></script>
-</body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Reader</title>
+  <link rel="stylesheet" href="./theme.css">
+  <style>
+    body { min-width: 300px; max-width: 360px; margin: 0; padding: 16px; }
+    .hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .hdr h1 { font-size: 16px; margin: 0; letter-spacing: -0.01em; }
+    .pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+    .pill.ok { background: rgba(102, 128, 11, 0.14); color: #66800B; }
+    .pill.warn { background: rgba(188, 82, 21, 0.14); color: #BC5215; }
+    .meta { font-size: 13px; opacity: 0.78; margin: 0 0 14px; line-height: 1.4; }
+    .actions { display: flex; flex-direction: column; gap: 8px; }
+    button { width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+    button.primary { background: #100F0F; color: #FFFCF0; border-color: #100F0F; }
+    button:disabled { opacity: 0.5; cursor: default; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <h1>Reader</h1>
+    <span id="badge" class="pill warn">Checking…</span>
+  </div>
+  <p id="status" class="meta">Checking connection…</p>
+  <div class="actions">
+    <button id="retry" class="primary" hidden>Retry pending deliveries</button>
+    <button id="open">Pair Android device</button>
+    <button id="options">Settings &amp; queue</button>
+  </div>
+  <script type="module" src="./popup.ts"></script>
+  <script type="module" src="./theme.ts"></script>
+</body>
+</html>

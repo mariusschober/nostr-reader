@@ -82,8 +82,35 @@ class MainActivity : ComponentActivity() {
   private val reviewMutex = kotlinx.coroutines.sync.Mutex()
   private val exportMutex = kotlinx.coroutines.sync.Mutex()
 
+  private var pendingBackupPassphrase: CharArray? = null
+  private var pendingRestorePassphrase: CharArray? = null
+
   private val exportDestination = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
     if (uri != null) lifecycleScope.launch { exportArchive(uri) }
+  }
+
+  private val obsidianDestination = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+    if (uri != null) lifecycleScope.launch { exportObsidian(uri) }
+  }
+
+  private val backupDestination = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+    val pass = pendingBackupPassphrase
+    pendingBackupPassphrase = null
+    if (uri != null && pass != null) {
+      lifecycleScope.launch { exportEncryptedBackup(uri, pass) }
+    } else {
+      pass?.fill('\u0000')
+    }
+  }
+
+  private val backupSource = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val pass = pendingRestorePassphrase
+    pendingRestorePassphrase = null
+    if (uri != null && pass != null) {
+      lifecycleScope.launch { restoreEncryptedBackup(uri, pass) }
+    } else {
+      pass?.fill('\u0000')
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,13 +125,7 @@ class MainActivity : ComponentActivity() {
         val receiving = ReaderSyncSession(applicationContext)
         db.channels().observeSyncable().distinctUntilChanged().collectLatest { syncable ->
           if (!syncable) return@collectLatest
-          var retryDelay = 2_000L
-          while (true) {
-            val retry = receiving.runOnce()
-            if (!retry) retryDelay = 2_000L
-            delay(if (retry) retryDelay else 1_000L)
-            if (retry) retryDelay = (retryDelay * 2).coerceAtMost(60_000L)
-          }
+          receiving.streamForeground()
         }
       }
     }
@@ -893,6 +914,17 @@ class MainActivity : ComponentActivity() {
             }
           },
           onExport = { exportDestination.launch("reader-archive.zip") },
+          onObsidianExport = { obsidianDestination.launch("reader-obsidian-highlights.zip") },
+          onEncryptedBackup = { pass ->
+            pendingBackupPassphrase?.fill('\u0000')
+            pendingBackupPassphrase = pass.toCharArray()
+            backupDestination.launch("library.readerbackup")
+          },
+          onEncryptedRestore = { pass ->
+            pendingRestorePassphrase?.fill('\u0000')
+            pendingRestorePassphrase = pass.toCharArray()
+            backupSource.launch(arrayOf("*/*"))
+          },
           onSignerInfo = {
             feedback("Random local keys by default. External signers only add provenance, never transport.")
           },
@@ -1078,6 +1110,86 @@ class MainActivity : ComponentActivity() {
       Toast.makeText(this, if (removed) "Export did not complete; destination removed." else "Export did not complete. Delete the incomplete destination file.", Toast.LENGTH_LONG).show()
     } finally {
       withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { runCatching { temporary?.delete() } }
+      exportMutex.unlock()
+    }
+  }
+
+  private suspend fun exportObsidian(destination: Uri) {
+    if (!exportMutex.tryLock()) {
+      feedback("Export already running. Please wait.")
+      return
+    }
+    try {
+      val (count, zipBytes) = com.reader.app.data.ObsidianExport.exportZip(db)
+      withContext(Dispatchers.IO) {
+        checkNotNull(contentResolver.openOutputStream(destination, "wt")) { "Destination is unavailable" }.use { it.write(zipBytes) }
+      }
+      feedback("Exported $count highlights as Obsidian Markdown.")
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      feedback("Obsidian export failed: ${e.message?.take(120)}")
+    } finally {
+      exportMutex.unlock()
+    }
+  }
+
+  private suspend fun exportEncryptedBackup(destination: Uri, passphrase: CharArray) {
+    if (!exportMutex.tryLock()) {
+      passphrase.fill('\u0000')
+      feedback("Export already running. Please wait.")
+      return
+    }
+    try {
+      val app = application as com.reader.app.ReaderApp
+      try { app.reading.flush() } finally { app.progress.flush() }
+      val encrypted = com.reader.app.data.LibraryBackup.exportEncrypted(db, passphrase)
+      withContext(Dispatchers.IO) {
+        checkNotNull(contentResolver.openOutputStream(destination, "wt")) { "Destination is unavailable" }.use { it.write(encrypted) }
+      }
+      feedback("Encrypted backup saved.")
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      feedback("Encrypted backup failed: ${e.message?.take(120)}")
+    } finally {
+      passphrase.fill('\u0000')
+      exportMutex.unlock()
+    }
+  }
+
+  private suspend fun restoreEncryptedBackup(source: Uri, passphrase: CharArray) {
+    if (!exportMutex.tryLock()) {
+      passphrase.fill('\u0000')
+      feedback("Another export or restore is running. Please wait.")
+      return
+    }
+    try {
+      val bytes = withContext(Dispatchers.IO) {
+        val out = java.io.ByteArrayOutputStream()
+        val maxBytes = 128 * 1024 * 1024
+        checkNotNull(contentResolver.openInputStream(source)) { "Backup file is unavailable" }.use { input ->
+          val buf = ByteArray(32 * 1024)
+          var total = 0
+          while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            require(total <= maxBytes) { "Backup file exceeds 128 MB limit" }
+            out.write(buf, 0, n)
+          }
+        }
+        out.toByteArray()
+      }
+      val summary = com.reader.app.data.LibraryBackup.importEncrypted(db, bytes, passphrase)
+      refreshTick.value++
+      feedback("Restored ${summary.documentsRestored} articles and ${summary.highlightsRestored} highlights.")
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      feedback("Restore failed: ${e.message?.take(120)}")
+    } finally {
+      passphrase.fill('\u0000')
       exportMutex.unlock()
     }
   }
