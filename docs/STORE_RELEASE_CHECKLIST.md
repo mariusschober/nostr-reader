@@ -1,5 +1,17 @@
 # Store Release & Physical-Device Smoke Test Checklist
 
+## Local verification
+
+Run from the repository root before release. GitHub Actions is disabled for this workflow.
+
+```sh
+(cd chrome && npm ci && npm run typecheck && npm test && npm run build)
+(cd rust-core && cargo test --locked)
+(cd android && ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease bundleRelease verify16KbAlignment)
+```
+
+For the installed extension smoke test, set `CHROME_BIN` to Chrome for Testing and run `node chrome/scripts/run-installed-smoke.mjs`. For changes to the Swift reference package, run `(cd mac && swift test)` on macOS. Run instrumented tests only on an isolated emulator with `-PreaderQa=true`.
+
 ## 1. Pre-Publish Physical-Device Smoke Test (Android + Chrome)
 1. **Install release/debug build on Android 15/16:** Confirm zero 16 KB compatibility warnings on launch.
 2. **Pairing & N:1 Multi-Browser:** Pair Chrome #1 via QR; confirm Connected. Pair Chrome #2 (or second profile); confirm both remain active in Settings → Chrome and both deliver articles.
