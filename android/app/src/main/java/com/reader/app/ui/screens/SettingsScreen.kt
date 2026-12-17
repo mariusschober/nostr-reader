@@ -28,6 +28,7 @@ fun SettingsScreen(
   onExport: () -> Unit,
   onEncryptedBackup: (String) -> Unit = {},
   onEncryptedRestore: (String) -> Unit = {},
+  onObsidianExport: () -> Unit = {},
   onSignerInfo: () -> Unit,
   onSettingsChange: (ReaderSettings) -> Unit,
   syncHealth: com.reader.app.data.SyncHealthEntity?,
@@ -99,6 +100,9 @@ fun SettingsScreen(
         TextButton(onClick = { passphraseInput = ""; passphraseMode = "restore" }) {
           Text("Restore backup", fontFamily = ReaderFonts.Ui, color = c.text)
         }
+      }
+      TextButton(onClick = onObsidianExport) {
+        Text("Export highlights for Obsidian (.md ZIP)", fontFamily = ReaderFonts.Ui, color = c.text)
       }
       Spacer(Modifier.height(16.dp))
       Text("Signing", fontFamily = ReaderFonts.Ui, fontSize = 15.sp, color = c.secondary)

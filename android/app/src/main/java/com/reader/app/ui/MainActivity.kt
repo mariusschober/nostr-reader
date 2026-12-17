@@ -205,6 +205,20 @@ class MainActivity : ComponentActivity() {
           }
         }
       }
+      val obsidianExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        lifecycleScope.launch {
+          try {
+            val (count, zipBytes) = com.reader.app.data.ObsidianExport.exportZip(db)
+            withContext(Dispatchers.IO) {
+              contentResolver.openOutputStream(uri)?.use { it.write(zipBytes) } ?: throw IllegalStateException("Cannot open destination")
+            }
+            Toast.makeText(this@MainActivity, "Exported $count highlights for Obsidian", Toast.LENGTH_LONG).show()
+          } catch (e: Exception) {
+            Toast.makeText(this@MainActivity, "Export failed: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
+          }
+        }
+      }
 
       fun openTts(docId: String, projection: com.reader.app.core.RenderedProjection, from: SemanticCursor) {
         lifecycleScope.launch {
@@ -532,6 +546,7 @@ class MainActivity : ComponentActivity() {
             pendingBackupPassphrase = pass
             backupRestorer.launch(arrayOf("*/*"))
           },
+          onObsidianExport = { obsidianExporter.launch("reader-obsidian-highlights.zip") },
           onSignerInfo = {
             Toast.makeText(this, "Random local keys by default. External signers only add provenance, never transport.", Toast.LENGTH_LONG).show()
           },
@@ -647,49 +662,5 @@ class MainActivity : ComponentActivity() {
     } catch (e: Exception) {
     }
     super.onDestroy()
-  }
-}
-
-@Composable
-private fun ReaderWithTts(
-  docId: String,
-  blocks: List<ArticleBlock>,
-  settings: ReaderSettings,
-  docState: com.reader.app.data.DocumentEntity,
-  ttsState: TtsController.State?,
-  onSettingsChange: (ReaderSettings) -> Unit,
-  onBack: () -> Unit,
-  onCursor: (SemanticCursor, Float) -> Unit,
-  onEnterTts: (SemanticCursor) -> Unit,
-  onEnterRsvp: (SemanticCursor) -> Unit,
-  onReadLater: () -> Unit,
-  onArchive: () -> Unit,
-  onTtsPrev: () -> Unit,
-  onTtsToggle: () -> Unit,
-  onTtsNext: () -> Unit,
-  onTtsSpeed: (Float) -> Unit,
-  onTtsClose: () -> Unit,
-) {
-  Scaffold(
-    containerColor = colorsFor(settings.background).background,
-    bottomBar = {
-      if (ttsState != null) {
-        TtsBar(
-          state = ttsState, colors = colorsFor(settings.background),
-          onPrev = onTtsPrev, onToggle = onTtsToggle, onNext = onTtsNext,
-          onSpeed = onTtsSpeed, onClose = onTtsClose,
-        )
-      }
-    },
-  ) { pad ->
-    Box(Modifier.padding(pad).fillMaxSize()) {
-      ReaderScreen(
-        doc = docState, blocks = blocks, settings = settings,
-        onSettingsChange = onSettingsChange, onBack = onBack, onCursor = onCursor,
-        initialBlockId = docState.progressBlockId, initialOffset = docState.progressCharOffset,
-        onEnterTts = onEnterTts, onEnterRsvp = onEnterRsvp,
-        onReadLater = onReadLater, onArchive = onArchive,
-      )
-    }
   }
 }
