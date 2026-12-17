@@ -102,7 +102,7 @@ private fun labelColorName(key: LabelColorKey): String = when (key) {
     }
   }
   if (showing) ModalBottomSheet(onDismissRequest = { if (!busy) showing = false }, containerColor = c.background, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-    Column(Modifier.padding(24.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.navigationBarsPadding().padding(24.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       Text(if (editing == null) "New label" else "Edit label", style = MaterialTheme.typography.titleLarge)
       OutlinedTextField(text, { text = it; error = null }, label = { Text("Label name") }, singleLine = true, modifier = Modifier.fillMaxWidth(), isError = error != null)
       Text("Colour", style = MaterialTheme.typography.labelMedium, color = c.secondary)

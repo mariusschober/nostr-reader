@@ -317,8 +317,10 @@ fun InboxScreen(
       }
       LazyColumn(state = if (searchActive) searchListState else listState,
         modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, end = 16.dp, bottom = 24.dp)) {
-        if (!searchActive && !constrained && !selecting && continuation != null) item(key = "continue") {
-          Surface(onClick = { onOpen(continuation.documentId) }, color = c.divider.copy(alpha = .35f),
+        if (tab == Triage.INBOX && !searchActive && !constrained && !selecting && continuation != null) item(key = "continue") {
+          val mono = com.reader.app.ui.theme.LocalDisplayPolicy.current.monochrome
+          Surface(onClick = { onOpen(continuation.documentId) }, color = if (mono) c.surface else c.divider.copy(alpha = .35f),
+            border = if (mono) androidx.compose.foundation.BorderStroke(1.dp, c.divider) else null,
             shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp), modifier = Modifier.padding(bottom = 12.dp).fillMaxWidth()) {
             Column(Modifier.padding(14.dp)) {
               Text("Continue reading", style = MaterialTheme.typography.labelMedium, color = c.secondary)
@@ -367,6 +369,9 @@ fun InboxScreen(
             else -> "Type to search."
           }, Modifier.padding(vertical = 20.dp), color = c.secondary)
         }
+        else if (displayed.isEmpty() && !searchActive && !constrained && tab != Triage.INBOX) item {
+          EmptyShelf(tab, onSelectTab)
+        }
         else if (displayed.isEmpty()) item {
           Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (searchActive || constrained) "No articles match" else if (all.isEmpty()) "Your next good read starts here" else "${Triage.tabLabel(tab)} is clear", style = MaterialTheme.typography.titleLarge)
@@ -380,7 +385,10 @@ fun InboxScreen(
           }
         }
         else {
-          if (searchActive) item { Text("${displayed.size}${if (librarySearch.hasMore) "+" else ""} matches · ${if (settings.searchTitlesOnly) "Titles only" else "Title and text"}", color = c.secondary, style = MaterialTheme.typography.bodySmall) }
+          if (searchActive) item {
+            val matchWord = if (displayed.size == 1 && !librarySearch.hasMore) "match" else "matches"
+            Text("${displayed.size}${if (librarySearch.hasMore) "+" else ""} $matchWord · ${if (settings.searchTitlesOnly) "Titles only" else "Title and text"}", color = c.secondary, style = MaterialTheme.typography.bodySmall)
+          }
           items(displayed, key = { it.documentId }) { doc ->
             val open = { if (selecting) toggle(doc.documentId) else { focus.clearFocus(); if (searchActive) onOpenResult(doc.documentId) else onOpen(doc.documentId) } }
             val select = { toggle(doc.documentId) }
@@ -399,7 +407,7 @@ fun InboxScreen(
     }
   }
   if (sheet != null) ModalBottomSheet(onDismissRequest = { sheet = null }, containerColor = c.background, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-    Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       when (sheet) {
         "add" -> {
           Text("Add to Reader", style = MaterialTheme.typography.titleLarge)
@@ -452,7 +460,7 @@ fun InboxScreen(
   }
   val menu = rowMenu
   if (menu != null) ModalBottomSheet(onDismissRequest = { rowMenu = null }, containerColor = c.background) {
-    Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+    Column(Modifier.navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
       Text(menu.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
       TextButton(onClick = { rowMenu = null; moveIds = setOf(menu.documentId) }) { Text("Move to…") }
       TextButton(onClick = { rowMenu = null; labelIds = setOf(menu.documentId) }) { Text("Edit labels") }
@@ -462,7 +470,7 @@ fun InboxScreen(
     }
   }
   moveIds?.let { ids -> ModalBottomSheet(onDismissRequest = { moveIds = null }, containerColor = c.background) {
-    Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+    Column(Modifier.navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
       Text("Move ${ids.size} article${if (ids.size == 1) "" else "s"} to", style = MaterialTheme.typography.titleLarge)
       Triage.TABS.forEach { target -> TextButton(onClick = { onMove(ids, target); selectedIds = emptyList(); moveIds = null }) { Text(Triage.tabLabel(target)) } }
     }
@@ -495,64 +503,18 @@ private fun sortName(sort: com.reader.app.prefs.LibrarySort) = when(sort) {
 @Composable
 private fun EmptyShelf(
   tab: String,
-  libraryEmpty: Boolean,
-  onPair: () -> Unit,
-  onAdd: () -> Unit,
   onBrowse: (String) -> Unit,
-  colors: com.reader.app.ui.theme.ReaderColors = appColors(),
 ) {
-  val title: String
-  val body: String
-  var primary: Pair<String, () -> Unit>? = null
-  var secondary: Pair<String, () -> Unit>? = null
-  when {
-    tab == Triage.INBOX && libraryEmpty -> {
-      title = "Your quiet library awaits"
-      body = "Save long reads from Chrome, files, or a paste.\nEverything stays on this device and reads offline."
-      primary = "Pair Chrome" to onPair
-      secondary = "Add a first piece" to onAdd
-    }
-    tab == Triage.INBOX -> {
-      title = "Inbox zero. Nice."
-      body = "Everything has a home in Priority, Later, or Archive."
-      secondary = "Browse Priority" to { onBrowse(Triage.PRIORITY) }
-    }
-    tab == Triage.PRIORITY -> {
-      title = "Nothing prioritized."
-      body = "Swipe any Inbox row right to lift it here.\nLong-press to pick several."
-      secondary = "Browse Inbox" to { onBrowse(Triage.INBOX) }
-    }
-    tab == Triage.LATER -> {
-      title = "Nothing saved for later."
-      body = "Swipe any row left to park it here for the weekend."
-      secondary = "Browse Inbox" to { onBrowse(Triage.INBOX) }
-    }
-    else -> {
-      title = "No archived articles."
-      body = "Finished pieces land here. They stay searchable, never count toward your reading time."
-      secondary = "Browse Inbox" to { onBrowse(Triage.INBOX) }
-    }
+  val colors = appColors()
+  val (title, body) = when (tab) {
+    Triage.PRIORITY -> "Nothing in Priority" to "Swipe right on an article in Inbox to move it here."
+    Triage.LATER -> "Nothing saved for later" to "Swipe left on an article in Inbox to save it for later."
+    else -> "Archive is empty" to "Articles you archive stay searchable here."
   }
-  Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-    Column(Modifier.padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-      Text(title, fontFamily = ReaderFonts.Ui, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = colors.text)
-      Spacer(Modifier.height(8.dp))
-      Text(body, fontFamily = ReaderFonts.Ui, color = colors.secondary, fontSize = 15.sp)
-      Spacer(Modifier.height(16.dp))
-      primary?.let { (label, action) ->
-        Button(onClick = action, colors = ButtonDefaults.buttonColors(containerColor = colors.text, contentColor = colors.background)) {
-          Text(label, fontFamily = ReaderFonts.Ui)
-        }
-      }
-      secondary?.let { (label, action) ->
-        TextButton(onClick = action, colors = ButtonDefaults.textButtonColors(contentColor = colors.text)) {
-          Text(label, fontFamily = ReaderFonts.Ui)
-        }
-      }
-      if (tab == Triage.INBOX && libraryEmpty) {
-        Text("Tip: Share any page in Android → Reader.", fontFamily = ReaderFonts.Ui, color = colors.secondary, fontSize = 12.sp)
-      }
-    }
+  Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Text(title, style = MaterialTheme.typography.titleLarge)
+    Text(body, color = colors.secondary)
+    TextButton(onClick = { onBrowse(Triage.INBOX) }) { Text("Browse Inbox") }
   }
 }
 
@@ -734,8 +696,9 @@ fun ArticleRow(
   // Finished pieces are the memory layer, not a defect: full-strength title,
   // a small Done pill, and the finished date (+ highlight count) in meta.
   val dark = com.reader.app.ui.theme.LocalReaderDark.current
+  val mono = com.reader.app.ui.theme.LocalDisplayPolicy.current.monochrome
   val siteHue = ReaderCore.siteHue(d.sourceName, d.sourceUrl)
-  val siteColor = siteHue?.let {
+  val siteColor = if (mono) null else siteHue?.let {
     androidx.compose.ui.graphics.Color.hsl(it, saturation = 0.48f, lightness = if (dark) 0.62f else 0.42f)
   }
   Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.Top) {
@@ -774,7 +737,7 @@ fun ArticleRow(
         // A positive Done pill instead of a half-faded title: attended, not
         // glitched. The check icon folds into the meta line below.
         Text(
-          "Done", fontFamily = ReaderFonts.Ui, fontSize = 11.sp, color = c.text,
+          "Done", fontFamily = ReaderFonts.Ui, fontSize = 11.sp, color = if (mono) c.background else c.text,
           modifier = Modifier.background(c.divider, androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp),
         )
@@ -810,9 +773,10 @@ fun ArticleRow(
       Spacer(Modifier.height(6.dp))
       // Subordinate to the title: progress informs, it does not compete.
       LinearProgressIndicator(
-        progress = d.progressFraction.coerceIn(0f, 1f),
+        progress = { d.progressFraction.coerceIn(0f, 1f) },
         modifier = Modifier.fillMaxWidth().height(2.dp),
-        color = c.secondary, trackColor = c.divider,
+        color = if (mono) c.text else c.secondary,
+        trackColor = if (mono) c.text.copy(alpha = 0.18f) else c.divider,
       )
     }
     }

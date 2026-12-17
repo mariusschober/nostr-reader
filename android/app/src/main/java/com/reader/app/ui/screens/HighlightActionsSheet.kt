@@ -34,7 +34,7 @@ import com.reader.app.ui.theme.*
   val context = LocalContext.current
   ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.background,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-    Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 20.dp)) {
+    Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 20.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Highlight", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
         TextButton(onClick = onDismiss) { Text("Done") }

@@ -19,7 +19,7 @@ async function initPopup(): Promise<void> {
       badgeEl.className = "pill ok";
       badgeEl.textContent = "Connected";
       const parts = [
-        `${s.relays.length} encrypted relays`,
+        `${s.relays.length} encrypted relay${s.relays.length === 1 ? "" : "s"}`,
         `${s.pending} pending`,
         `${s.delivery.delivered} delivered`,
       ];
@@ -30,7 +30,7 @@ async function initPopup(): Promise<void> {
     } else {
       badgeEl.className = "pill warn";
       badgeEl.textContent = "Not paired";
-      statusEl.textContent = "Scan the QR code from Reader on Android to start encrypted delivery.";
+      statusEl.textContent = "On Android, open Reader → Settings → Connect Chrome. Use your phone to scan the QR code on the next page.";
       openBtn.className = "primary";
       retryBtn.hidden = true;
     }

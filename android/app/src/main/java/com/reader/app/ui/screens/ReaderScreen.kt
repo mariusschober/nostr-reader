@@ -222,7 +222,7 @@ fun AppearanceSheet(settings: ReaderSettings, onChange: (ReaderSettings) -> Unit
     // every control is reachable by pulling up or scrolling — no More options
     // button and no fixed 500dp ceiling.
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-      .padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      .navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Appearance", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.weight(1f))
         TextButton(onClick = onClose) { Text("Done") }

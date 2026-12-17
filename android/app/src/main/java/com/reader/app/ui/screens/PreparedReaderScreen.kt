@@ -556,8 +556,11 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   BoxWithConstraints(Modifier.fillMaxSize()) {
   val dockMaxHeight = maxHeight * 0.45f
   Scaffold(containerColor = colors.background, contentColor = colors.text, snackbarHost = { SnackbarHost(snackbar) }, topBar = {
-    // Focus hides the top bar whether pen mode is on or off.
-    if (!immersed) Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    // TCL can keep the clock and an ongoing indicator over immersive content.
+    // Reserve the same safe top edge even when Android reports the bars hidden.
+    if (immersed) {
+      Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBarsIgnoringVisibility))
+    } else Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
       IconButton(onClick = ::leave, enabled = !transitioning) { Icon(Icons.Default.ArrowBack, "Back") }
       Spacer(Modifier.weight(1f))
       IconButton(onClick = { appearance = true }, enabled = !transitioning) { Icon(Icons.Default.TextFields, "Appearance") }
@@ -998,7 +1001,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
     confirmButton = { TextButton(onClick = { confirmDelete = false; transition { onArticleAction(ArticleAction.Delete) } }) { Text("Delete article", color = colors.error) } },
     dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep article") } })
   if (highlightHelp) ModalBottomSheet(onDismissRequest = { highlightHelp = false }, containerColor = colors.background) {
-    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.navigationBarsPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       Text("Keep a passage", style = MaterialTheme.typography.titleLarge)
       Text("Press and hold a word, drag to extend over the text, then release. Your selection is highlighted and saved automatically. Choose a color in the dock; tap Done to leave highlighting.")
       Text("Copy, Share and your device’s text actions stay available outside continuous highlighting.", color = colors.secondary)
@@ -1015,7 +1018,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
     Column(
       Modifier.fillMaxWidth()
         .then(if (isFind) Modifier.height(sheetHeight) else Modifier.heightIn(max = 560.dp))
-        .imePadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)
+        .navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)
     ) {
       if (isFind) {
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
