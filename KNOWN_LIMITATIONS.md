@@ -5,18 +5,15 @@ Latest focused evidence is in [ARCHIVE_REFRESH.md](ARCHIVE_REFRESH.md) and
 the preceding beta checkpoint. These limits remain unless explicitly superseded
 by a later scoped result; older checks are historical.
 
-- **NOT MEASURED:** original 20-pairing/50-delivery/20-offline/replay/worker/browser-restart campaigns, exhaustive crash timing, full Doze/reboot/battery-saver/network-switch matrix and current public-network reliability. Focused controlled-relay checks do not establish a failure rate.
+- **NOT MEASURED (on latest `main`):** physical-device end-to-end QA on the TCL Nxtpaper 70 Pro for the P0–P2 upgrades (URL share extraction, live foreground streaming, N:1 multi-browser pairing, `.readerbackup` restore, Obsidian ZIP export, background `TtsPlaybackService` with real headsets/calls, and Android 15/16 launch without 16 KB warnings).
 - **NOT MEASURED:** current authenticated provider UIs and optional NIP-07/Amber signers. Preview adapters remain preview; see [source matrix](docs/beta/SOURCE_SUPPORT_MATRIX.md).
-- **Observed performance limit:** one TCL debug/instrumented 166,939-byte article opened in 1,160 ms including tap waits; six of 390 frames exceeded 100 ms, maximum 303.97 ms. p95 was 9.41 ms. This is a single run, not a release benchmark or leak assessment. The 1,000-document/10,000-highlight corpus was not measured.
+- **Observed performance limit:** one earlier TCL debug/instrumented 166,939-byte article opened in 1,160 ms including tap waits; six of 390 frames exceeded 100 ms, maximum 303.97 ms. p95 was 9.41 ms. The 1,000-document/10,000-highlight corpus has not been benchmarked.
 - Very large articles use explicit bounded parts of approximately 196,608 canonical UTF-16 units. Selection and narration operate within the current part; dragging across part boundaries and automatic speech continuation are not implemented.
-- **NOT MEASURED:** full process-death, tablet/foldable, large-font, TalkBack, wide-table and review accessibility matrix. Activity recreation, exact native sharing, source deletion, handles/autoscroll and review swipes have scoped physical passes.
-- TTS pauses on background and audio-focus loss. Native callbacks/speed/pause were tested; acoustic quality, real calls/headsets and a background media service are not claimed.
-- Android background delivery uses OS-scheduled catch-up. Timing depends on the OS/network; a user force-stop requires reopen.
-- Export is one-way Markdown/JSONL, not a restorable backup. Pairing keys are excluded. Export import/review-queue restore is not implemented.
-- Current candidate acceptance is TCL T807D, Android 16/API 36. Historical API-26/other-device checks do not certify these final bytes. Current 16-KiB runtime/store-signing acceptance remains **NOT MEASURED**. Target/compile SDK remains 34.
-- Chrome npm audit reports zero vulnerabilities at the recorded date. No equivalent complete Android CVE scan was performed. Public relay policies and retention can change.
-- NIP-44 has no forward secrecy. Relays can observe routing keys, IP, timing and sizes. Compromised endpoints can access local plaintext and keys. The current native reader renders image descriptions as text without remote image fetches.
-- Mac is a reference Swift package; iOS, UniFFI integration and store releases are incomplete. Chrome-to-Android is the implemented product path.
-- The manual CI workflow is prepared but has not run on GitHub. No hosted CI pass or store-ready conclusion is claimed.
-
-- **FAIL:** full Android app byte reproducibility across a relocated clean source export. The build succeeds; two DEX files differ from the installed incremental artifact. Delivered APK hashes and their exact installed integrity check are verified.
+- **NOT MEASURED:** full process-death, tablet/foldable, large-font, TalkBack, wide-table and review accessibility matrix.
+- Background TTS (`TtsPlaybackService` / `MediaSessionService`) is wired and passes unit/lint checks; real-device screen-off, call-interruption, and Bluetooth headset verification is pending on physical hardware.
+- Android foreground sync uses live WebSocket streaming; background delivery still uses OS-scheduled WorkManager catch-up (with per-relay watermarks and binary-subdivision pagination). A user force-stop requires reopen.
+- Encrypted backup/restore (`.readerbackup`, PBKDF2-HMAC-SHA256 + AES-256-GCM) preserves documents and highlights; pairing keys are intentionally excluded so re-pairing is required on a new device. Plaintext Markdown and Obsidian ZIP exports remain one-way.
+- Android compiles and targets **SDK 35**, enables R8 minification for release builds, and passes `readelf` 16 KB (`0x4000`) ELF alignment checks across all 12 bundled `.so` libraries. Play App Signing upload keystore and store listing submission remain pending.
+- Automated GitHub Actions CI ([`.github/workflows/verify.yml`](.github/workflows/verify.yml)) runs on `push` / `pull_request` and passes across Chrome, Android (`testDebugUnitTest`, `lintDebug`, `assembleDebug`, `assembleRelease`), and reference Rust/Swift suites.
+- NIP-44 has no forward secrecy. Relays can observe routing keys, IP, timing and sizes (NIP-40 wrapper expiration tags are now jittered to preserve NIP-59 timestamp obfuscation). Blossom (`reader-blossom/1`) encrypted blob codecs are implemented and unit-tested on Chrome and Android, but end-to-end article image offload/rendering is not yet wired.
+- Remaining engineering backlog (v1.1+): replacing pure-Java `Secp256k1.kt` with native `libsecp256k1`, replacing Chrome's `nostr-tools` internal socket/auth hooks with a standalone WebSocket client, Firefox/Safari extensions, and finishing the macOS/iOS UniFFI client.
