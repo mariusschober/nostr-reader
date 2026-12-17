@@ -8,7 +8,7 @@ import androidx.media3.session.MediaSessionService
 import java.lang.ref.WeakReference
 
 /** Keeps TTS alive with screen off + lock-screen/headphone controls. */
-@UnstableApi
+@androidx.annotation.OptIn(UnstableApi::class)
 class TtsPlaybackService : MediaSessionService() {
   private var session: MediaSession? = null
   private var player: TtsMediaPlayer? = null
