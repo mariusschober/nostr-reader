@@ -809,6 +809,8 @@ class MainActivity : ComponentActivity() {
               val channel = withContext(Dispatchers.IO) { db.channels().byId(channelId) }
               when (channel?.state) {
                 "active" -> {
+                  // A later Connect action must start a fresh scanner session.
+                  pairingChannelId = null
                   pairingStatus = null
                   pairingError = null
                   feedback("Connected")
@@ -817,6 +819,7 @@ class MainActivity : ComponentActivity() {
                   break
                 }
                 "revoked" -> {
+                  pairingChannelId = null
                   pairingStatus = null
                   pairingError = "Pairing expired or was cancelled. Create a new code in Chrome."
                   break
@@ -850,7 +853,7 @@ class MainActivity : ComponentActivity() {
                   pairingError = null
                   pairingStatus = "Sending an encrypted response through the agreed relays…"
                   val result = completePairing(qrText)
-                  pairingChannelId = result.channelId
+                  pairingChannelId = result.channelId.takeUnless { result.connected }
                   if (result.connected) {
                     pairingStatus = null
                     feedback("Connected")
