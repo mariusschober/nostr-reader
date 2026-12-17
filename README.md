@@ -66,9 +66,10 @@ Actual screenshots from the final September 9 Android QA build on a TCL T807D, u
 ### Highlight and remember
 
 - Turn on **Highlight**, select text, and adjust the native handles. Choose yellow, green, cyan, or purple; saving is automatic and silent.
-- Highlight mode uses one compact row: pen off, four color targets and **Reading tools**. Listen and Speed remain available through Reading tools; **Undo highlight change** remains in the article’s top overflow menu. The floating Android action menu stays hidden while native handles remain available.
+- Tap the current color in the highlight dock to choose a swatch. Use the focus button to hide reading controls while keeping the pen available. Tap **Done** to stop highlighting.
 - Saved quotations use Asul in Highlights and Review. **Shuffle** changes the order on each request; review cards follow a swipe and animate offscreen before advancing. Mark important passages and share exact quote text.
-- In Highlights, swipe right to mark a passage important (yellow star, top right) or left past the mark to remove the quote. Long-press selects several quotes to remove at once. Removed quotes have no Undo; their articles stay in your library.
+- In **Highlights**, swipe right to mark a quote important or left past the removal mark to remove it.
+- To remove several highlights, long-press a quote, then tap individual checkboxes or **Select all**. This includes off-screen results and respects search and **Important**. Clear both filters first to select the entire library. Tap **Remove** and confirm the count for a batch. **Undo** is available while the notice is visible. Articles stay in your library.
 - Long-press articles to select several and archive or unarchive them together, with Undo. Permanent deletion remains an explicit single-article action inside Archive.
 - Saved highlights and review history survive permanent deletion of the source article. The retained quote shows its source title and identifies when the local source is gone.
 
@@ -76,7 +77,7 @@ Actual screenshots from the final September 9 Android QA build on a TCL T807D, u
 
 - Swipe inside an article to move it to Later or Archive, with Undo. Menu alternatives are available. Move notices expire and can be dismissed; grouped moves have one grouped Undo. Cancelled gestures do not commit a move.
 - In Archive, swipe right to return an article to Inbox. Swipe left past the deletion threshold and release to **delete it permanently, without confirmation or Undo**. These actions work on archive rows and open archived articles.
-- Export a verified ZIP of readable Markdown, versioned metadata and retained quotes to a destination you choose. Exports are one-way files, **not** a restorable backup or a transfer of pairing keys.
+- In **Settings → Export & Backup**, choose **Encrypted backup** for a restorable `.readerbackup` file. Keep the passphrase separately. **Restore backup** merges articles, highlights and labels. Browser pairing keys stay on the original device. Markdown and Obsidian ZIP exports are one-way.
 
 ## How Nostr is implemented
 
@@ -163,7 +164,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 The app declares Android 8.0/API 26+; the current focused acceptance device is a TCL T807D running Android 16. This build is debug-signed. A functioning Android text-to-speech engine must be installed and selected as the system default for Listen. Preserve an existing Reader installation’s data and keys when updating; do not uninstall just to bypass a signing mismatch.
 
-Open the extension’s pairing screen and use Android’s Add menu to scan or paste the pairing request. Confirm the connection, save an article from Chrome, and wait for the phone’s receipt. See the [installation and trial guide](docs/beta/INSTALL_AND_TRIAL.md) for the full workflow.
+Open the extension’s pairing screen. In Reader on Android, choose **Settings → Connect Chrome**, scan or paste the request, then tap **Connect**. Repeat for each browser profile. See the [installation and trial guide](docs/beta/INSTALL_AND_TRIAL.md) for the full workflow.
 
 Current reliability-cycle implementation and evidence: [RELIABILITY_HARDENING.md](RELIABILITY_HARDENING.md).
 

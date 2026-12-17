@@ -14,18 +14,19 @@ For the installed extension smoke test, set `CHROME_BIN` to Chrome for Testing a
 
 ## 1. Pre-Publish Physical-Device Smoke Test (Android + Chrome)
 1. **Install release/debug build on Android 15/16:** Confirm zero 16 KB compatibility warnings on launch.
-2. **Pairing & N:1 Multi-Browser:** Pair Chrome #1 via QR; confirm Connected. Pair Chrome #2 (or second profile); confirm both remain active in Settings → Chrome and both deliver articles.
+2. **Multiple browsers** — Pair two browser profiles via **Settings → Connect Chrome** without restarting Reader. Verify both remain under **Connected devices** and both deliver articles. Reopen the scanner after success and check that it stays open.
 3. **Live <1s Delivery:** Keep Reader open on Android, click Save on an article in Chrome; verify it appears in Inbox within ~1–2s and Chrome shows `Delivered`.
 4. **Mobile-First URL Extraction:** From mobile Chrome or X/Substack, tap **Share → Reader** on an article link; verify Reader fetches and extracts clean Markdown with title & domain (and falls back cleanly when airplane mode is on).
 5. **Reader Craft & Controls:**
    - Verify no duplicate title and no clipped bottom line.
    - Open **Appearance** and confirm live preview on the article behind the bottom sheet.
-   - Enable **Highlight**, verify colored Yellow/Green/Cyan/Purple swatches, highlight text, and confirm it appears in **Highlights**.
+   - Enable **Highlight**, check all four swatches and verify release-to-save in Focus.
+   - In an isolated test library, create at least two matching highlights and one nonmatch. Filter **Highlights**, long-press a match and tap **Select all**. Verify the count includes off-screen matches. Confirm **Remove**, clear filters and check that the nonmatch and articles remain. Test **Undo** on a second removal.
    - Launch **Speed (RSVP)** and confirm focal reticle, paragraph pauses, and progress/remaining time.
    - Launch **Listen (TTS)**, turn the screen off, and confirm playback continues with lock-screen / headset controls.
 6. **Search, Backup & Obsidian Export:**
-   - Tap Search on Inbox and search for a word inside an article body and a highlight quote.
-   - Create an **Encrypted backup** (`.readerbackup`), delete an article, restore the backup, and confirm the article & highlights return.
+   - Search for a body-only word in Inbox and a quote in Highlights.
+   - Export an **Encrypted backup** (`.readerbackup`) from a test library and restore it into an empty test library. Verify articles, completion dates, highlights and label assignments.
    - Tap **Export highlights for Obsidian (.md ZIP)** and open a generated `.md` note.
 
 ## 2. Google Play Store Packaging (Android)
