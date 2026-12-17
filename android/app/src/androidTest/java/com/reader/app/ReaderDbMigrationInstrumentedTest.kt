@@ -129,12 +129,15 @@ class ReaderDbMigrationInstrumentedTest {
 
   @Test fun versionEightToThirteenChainPreservesDocumentsAndHighlights() {
     val name = "unified-v8-v13"
+    val body = "# Legacy Article\n\nBody text."
     migrationHelper.createDatabase(name, 8).apply {
       execSQL("""INSERT INTO documents(documentId, title, sourceType, capturedAt, canonicalMarkdown,
         wordCount, parserVersion, state, list, progressCharOffset, progressFraction, lastOpenedAt, createdAt, updatedAt)
         VALUES ('doc-v8','Legacy Article','web',10,'',5,2,'unread','inbox',0,0.0,0,10,10)""")
-      execSQL("""INSERT INTO document_content(documentId, part, text, startUtf16, endUtf16)
-        VALUES ('doc-v8', 0, '# Legacy Article\n\nBody text.', 0, 29)""")
+      execSQL(
+        "INSERT INTO document_content(documentId, part, text, startUtf16, endUtf16) VALUES (?, ?, ?, ?, ?)",
+        arrayOf<Any>("doc-v8", 0, body, 0, body.length),
+      )
       execSQL("""INSERT INTO highlights(id, documentId, quote, sourceTitle, sourceUrl, createdAt, updatedAt,
         startBlockId, startOffset, endBlockId, endOffset, projectionVersion, canonicalStart, canonicalEnd,
         prefixContext, suffixContext, color, important, reviewCount, lastReviewedAt, revision)
