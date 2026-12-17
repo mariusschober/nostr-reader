@@ -129,7 +129,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   ReaderTheme(if (dark) com.reader.app.prefs.ThemeMode.DARK else com.reader.app.prefs.ThemeMode.LIGHT) {
   Scaffold(containerColor = colors.background, snackbarHost = { SnackbarHost(snackbar) }, topBar = {
     Column {
-      Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+      Row(Modifier.fillMaxWidth().statusBarsPadding().padding(4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
         TextButton(onClick = { leave() }) { Text("Back") }
         Spacer(Modifier.weight(1f))
         TextButton(onClick = { appearance = true }) { Text("Appearance") }
@@ -162,7 +162,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   }, bottomBar = {
     Column {
       player()
-      if (pen) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+      if (pen) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
         HighlightColor.entries.forEach { color ->
           val swatch = color.background(dark)
           val selected = selectedColor == color.name
@@ -172,7 +172,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
             leadingIcon = {
               Box(
                 Modifier
-                  .size(12.dp)
+                  .size(10.dp)
                   .background(swatch, androidx.compose.foundation.shape.CircleShape),
               )
             },
@@ -180,7 +180,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
               selectedContainerColor = swatch,
               selectedLabelColor = HighlightColor.text(dark),
             ),
-            label = { Text(color.label) },
+            label = { Text(color.label, maxLines = 1, softWrap = false) },
           )
         }
       }
