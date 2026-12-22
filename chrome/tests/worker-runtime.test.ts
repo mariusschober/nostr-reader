@@ -65,6 +65,23 @@ describe("production worker persistence and request boundaries", () => {
     expect(await records("items")).toMatchObject([{ transferId: reply.transferId, attemptCount: 0 }]);
     expect(alarms.has("reader-pairing-recovery")).toBe(false);
   });
+  it("saves an article with a very long title and link, and keeps what is known about it when it is sent again", async () => {
+    const worker = await boot();
+    const { transferId } = await worker.queueCapture({
+      title: "A very long headline ".repeat(60), markdown: "Constellation\n", sourceType: "web",
+      sourceUrl: `https://example.org/article?session=${"x".repeat(2500)}`,
+      siteName: "The Example", author: "Ada Lovelace", publishedAt: 1_790_000_000, language: "en",
+    }, captureId);
+    const [first] = await records("items");
+    expect(first.title.length).toBeLessThanOrEqual(500);
+    expect(first.manifest).toMatchObject({ title: first.title, sourceName: "The Example", author: "Ada Lovelace", publishedAt: 1_790_000_000, language: "en" });
+    expect(first.manifest).not.toHaveProperty("sourceUrl");
+    const trusted = { ...sender, url: `chrome-extension://${sender.id}/src/ui/options.html` };
+    expect(await message({ kind: "reader-transfer-action", action: "resend", transferId }, trusted)).toMatchObject({ ok: true });
+    const [second] = await records("items");
+    expect(second.transferId).not.toBe(transferId);
+    expect(second.manifest).toMatchObject({ title: first.title, sourceName: "The Example", author: "Ada Lovelace", publishedAt: 1_790_000_000, language: "en" });
+  });
   it("migrates a pending v3 article intact and keeps status and duplicate checks off the payload store", async () => {
     const earlier = await boot();
     const { transferId } = await earlier.queueCapture(doc, captureId);
@@ -305,10 +322,29 @@ describe("context-menu capture feedback", () => {
     await listeners.menu({ menuItemId: "reader-send-selection", selectionText: "Constellation", pageUrl: "https://example.org/article", frameId: 0 }, { id: 7 });
     expect(chrome.scripting.executeScript).toHaveBeenCalledWith({ target: { tabId: 7, frameIds: [0] }, files: ["content.js"] });
     const messages = vi.mocked(chrome.tabs.sendMessage).mock.calls;
-    expect(messages[0]).toEqual([7, expect.objectContaining({ kind: "reader-feedback-begin" }), { documentId: "document-1" }]);
-    expect(messages[1]).toEqual([7, expect.objectContaining({ kind: "reader-capture-feedback", state: "unpaired" }), { documentId: "document-1" }]);
+    // The selection is read before Reader's notice can enter the live range.
+    expect(messages[0]).toEqual([7, { kind: "reader-read-selection" }, { documentId: "document-1" }]);
+    expect(messages[1]).toEqual([7, expect.objectContaining({ kind: "reader-feedback-begin" }), { documentId: "document-1" }]);
+    expect(messages[2]).toEqual([7, expect.objectContaining({ kind: "reader-capture-feedback", state: "unpaired" }), { documentId: "document-1" }]);
     expect(await records("captureIds")).toHaveLength(1);
     expect(await records("captures")).toHaveLength(0);
+  });
+  it("saves the page's own paragraphs and title, but only when they are the clicked text", async () => {
+    await boot();
+    const answer = { ok: true, text: "First line.\n\nSecond line.", markdown: "First *line*.\n\nSecond line.\n" };
+    vi.mocked(chrome.tabs.sendMessage).mockImplementation(async (_tab: number, message: any) => message.kind === "reader-read-selection" ? answer : { ok: true });
+    // Chrome's menu copy has the line breaks flattened to spaces.
+    await listeners.menu({ menuItemId: "reader-send-selection", selectionText: "First line. Second line.", pageUrl: "https://example.org/article", frameId: 0 }, { id: 7, title: "The Harbour Clock" });
+    await listeners.menu({ menuItemId: "reader-send-selection", selectionText: "Something else", pageUrl: "https://example.org/article", frameId: 0 }, { id: 7, title: "The Harbour Clock" });
+    const items = (await records("items")).sort((a, b) => a.manifest.uncompressedBytes - b.manifest.uncompressedBytes);
+    expect(items.map(item => item.title)).toEqual(["The Harbour Clock", "The Harbour Clock"]);
+    expect(items[0].manifest.uncompressedBytes).toBe("Something else\n".length);
+    expect(items[1].manifest.uncompressedBytes).toBe("First *line*.\n\nSecond line.\n".length);
+  });
+  it("toolbar capture addresses the page itself, never an embedded frame", async () => {
+    await boot();
+    await listeners.action({ id: 7 });
+    expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(7, { kind: "reader-capture-now" }, { frameId: 0 });
   });
   it("blocked page injection does not discard selected text or prevent badge feedback", async () => {
     await boot();

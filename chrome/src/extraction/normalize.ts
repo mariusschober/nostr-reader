@@ -1,0 +1,134 @@
+// Turn what a page draws into structure Markdown can carry: formulas, code,
+// links and line breaks. Works on clones only.
+
+const BLOCK_INSIDE_LINK = "h1,h2,h3,h4,h5,h6,p,div,section,article,ul,ol,li,figure,blockquote,pre,table";
+
+function texOf(el: Element): string | null {
+  const annotation = [...el.querySelectorAll("annotation")].find(node => /tex/i.test(node.getAttribute("encoding") ?? ""));
+  const raw = annotation?.textContent
+    ?? el.getAttribute("data-tex") ?? el.getAttribute("data-latex") ?? el.getAttribute("data-math")
+    ?? el.querySelector("math[alttext]")?.getAttribute("alttext") ?? el.getAttribute("alttext");
+  const tex = raw?.trim().replace(/^\{\\displaystyle\s*([\s\S]*)\}$/, "$1").replace(/\s+/g, " ").trim();
+  return tex || null;
+}
+
+/**
+ * Formulas are drawn as hundreds of positioned spans next to a hidden copy.
+ * Keep the author's own TeX, which stays readable everywhere, instead of
+ * dropping both copies.
+ */
+export function replaceMath(root: ParentNode): number {
+  let replaced = 0;
+  const hosts = ".katex-display, .katex, .math-block, .math-inline, [data-math], [data-latex], [data-tex], mjx-container, .MathJax_Display, .MathJax, math";
+  for (const el of [...root.querySelectorAll(hosts)]) {
+    if (!root.contains(el)) continue; // an outer formula already replaced it
+    const doc = el.ownerDocument;
+    if (!doc || !el.parentNode) continue;
+    const tex = texOf(el);
+    const block = el.matches(".katex-display, .math-block, .MathJax_Display, math[display='block'], mjx-container[display='true']") ||
+      !!el.closest(".katex-display, .math-block");
+    const text = tex ? (block ? `$$${tex}$$` : `$${tex}$`) : (el.tagName.toLowerCase() === "math" ? el.textContent?.replace(/\s+/g, " ").trim() : null);
+    if (!text) continue;
+    const node: Node = block ? Object.assign(doc.createElement("p"), { textContent: text }) : doc.createTextNode(text);
+    el.replaceWith(node);
+    replaced++;
+  }
+  return replaced;
+}
+
+const LANGUAGE = /(?:^|\s)(?:language-|lang-|highlight-source-|brush:\s*)([A-Za-z0-9+#.-]{1,24})/;
+
+function languageOf(pre: Element): string {
+  for (const el of [pre.querySelector("code"), pre, pre.parentElement, pre.parentElement?.parentElement]) {
+    if (!el) continue;
+    const named = el.getAttribute("data-lang") ?? el.getAttribute("data-language") ?? LANGUAGE.exec(el.getAttribute("class") ?? "")?.[1];
+    if (named && /^[A-Za-z0-9+#.-]{1,24}$/.test(named) && !/^(?:none|text|plaintext|plain)$/i.test(named)) return named.toLowerCase();
+  }
+  return "";
+}
+
+const LINE_NUMBERS = ".lineno, .linenos, .line-number, .line-numbers, .line-numbers-rows, .gutter, .rouge-gutter, .hljs-ln-numbers, [data-reader-ui], button, svg, style, script";
+const CODE_BLOCKS = new Set(["DIV", "P", "LI", "TR", "OL", "UL", "TABLE", "SECTION"]);
+
+/** Source text of a code block: one line per drawn line, no labels or numbers. */
+function codeText(el: Element): string {
+  let out = "";
+  const visit = (node: Node) => {
+    if (node.nodeType === 3) { out += node.nodeValue ?? ""; return; }
+    if (node.nodeType !== 1) return;
+    const child = node as Element;
+    if (child.matches(LINE_NUMBERS)) return;
+    if (child.tagName === "BR") { out += "\n"; return; }
+    const block = CODE_BLOCKS.has(child.tagName) || child.hasAttribute("data-reader-visual-block");
+    if (block && out && !out.endsWith("\n")) out += "\n";
+    child.childNodes.forEach(visit);
+    if (block && out && !out.endsWith("\n")) out += "\n";
+  };
+  el.childNodes.forEach(visit);
+  return out;
+}
+
+/** Reduce every code block to plain `<pre><code class="language-x">`. */
+export function normalizeCode(root: ParentNode): void {
+  for (const pre of [...root.querySelectorAll("pre")]) {
+    const doc = pre.ownerDocument;
+    if (!doc || pre.parentElement?.closest("pre")) continue;
+    const parts = [...pre.querySelectorAll("code")].filter(code => !code.parentElement?.closest("code"));
+    // The label row ("python", "Copy code") sits inside <pre>, beside <code>.
+    const text = parts.length ? parts.map(codeText).map(part => part.replace(/\n$/, "")).join("\n") : codeText(pre);
+    const code = doc.createElement("code");
+    const language = languageOf(pre);
+    if (language) code.className = `language-${language}`;
+    code.textContent = text.replace(/^\n+/, "").replace(/\s+$/, "");
+    pre.replaceChildren(code);
+  }
+}
+
+function absolute(value: string | null, base: string): string | null {
+  if (!value) return null;
+  try { return new URL(value, base).href; } catch { return null; }
+}
+
+/** Links and pictures must still work away from the page they came from. */
+export function resolveReferences(root: ParentNode, base: string): void {
+  for (const link of [...root.querySelectorAll("a")]) {
+    // A card or heading wrapped in one big link is content, not a link text.
+    if (link.querySelector(BLOCK_INSIDE_LINK) || (link.querySelector("img") && !link.textContent?.trim())) {
+      link.replaceWith(...link.childNodes);
+      continue;
+    }
+    const href = link.getAttribute("href");
+    if (!href) continue;
+    const resolved = absolute(href, base);
+    if (!resolved || !/^(?:https?|mailto):/i.test(resolved)) link.removeAttribute("href");
+    else link.setAttribute("href", resolved);
+  }
+  for (const image of [...root.querySelectorAll("img")]) {
+    const resolved = absolute(image.getAttribute("src"), base);
+    if (resolved) image.setAttribute("src", resolved);
+  }
+}
+
+/** Text drawn with preserved line breaks (posts, captions) keeps them. */
+export function keepLineBreaks(root: Element): void {
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, 4 /* SHOW_TEXT */);
+  const nodes: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+  for (const node of nodes) {
+    if (!node.data.includes("\n") || node.parentElement?.closest("pre, code")) continue;
+    const pieces = node.data.split(/\r?\n/);
+    const fragment = doc.createDocumentFragment();
+    pieces.forEach((piece, index) => {
+      if (index) fragment.append(doc.createElement("br"));
+      if (piece) fragment.append(piece);
+    });
+    node.replaceWith(fragment);
+  }
+}
+
+export function normalizeStructure(root: ParentNode, base: string): void {
+  replaceMath(root);
+  normalizeCode(root);
+  resolveReferences(root, base);
+}

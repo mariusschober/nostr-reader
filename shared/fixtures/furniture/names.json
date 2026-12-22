@@ -1,0 +1,33 @@
+{
+  "about": "One class name or id each. 'furniture' names describe a box around the article (removable when they do not hold it). 'innocent' names describe state, layout or the article itself and must never count, although each contains a word such as cookie, comment or widget. Chrome (extraction/furniture.ts) and Android (capture/PageFurniture.kt) must agree on every line.",
+  "layer": [
+    "cookie-banner", "cookie-notice", "cookieBanner", "cookie-law-info-bar", "cookies", "cookie_consent", "cookieConsent",
+    "consent", "consent-popup", "gdpr", "gdpr-banner", "moove_gdpr_cookie_info_bar",
+    "onetrust-consent-sdk", "onetrust-banner-sdk", "CybotCookiebotDialog", "usercentrics-root", "didomi-host",
+    "cmplz-cookiebanner", "fc-consent-root", "site-cookie-notice", "BorlabsCookieBox", "qc-cmp2-container"
+  ],
+  "thread": [
+    "comments", "comments-area", "comment-list", "commentlist", "comment-respond", "comments-section", "post-comments",
+    "article-comments", "entry-comments", "comment-body", "comment", "CommentSection", "disqus_thread", "Comments_container__3fK2a",
+    "comment-form", "commentForm"
+  ],
+  "box": [
+    "newsletter", "newsletter-signup", "newsletter-box", "newsletterSignup", "article-newsletter", "Newsletter_wrapper__a91Bc",
+    "signup-form", "subscribe-widget", "subscribe-form", "subscription-widget-wrap", "wp-block-jetpack-subscriptions",
+    "advert", "advertisement", "ad", "ads", "ad-container", "ad-slot", "ad-300x250", "google-ad", "adsbygoogle", "sponsored-ad",
+    "related-posts", "related-articles", "related", "recommended", "recommended-articles", "jp-relatedposts",
+    "sharedaddy", "sd-sharing", "share-buttons", "social-share", "newsletter-sign-up"
+  ],
+  "side": [
+    "sidebar", "right-sidebar", "sidebar-left", "content-sidebar", "content-sidebar-wrap", "widget", "widget-area", "sidebar-widget",
+    "footer-widgets", "widget_recent_entries", "widget_text", "jetpack-likes-widget"
+  ],
+  "innocent": [
+    "newsletter-post", "cookies-not-set", "cookies-accepted", "comments-open", "comments-closed", "no-comments", "post-with-comments",
+    "ast-no-sidebar", "no-sidebar", "page-with-sidebar", "has-sidebar", "elementor-widget", "elementor-widget-text-editor",
+    "elementor-widget-theme-post-content", "jetpack-reblog-enabled", "subscriber-content", "subscriber-only", "is-subscribed",
+    "chocolate-chip-cookies", "commentary", "comment-on-climate-policy", "advertorial-history", "adhesive", "address", "headline",
+    "read", "loaded", "gdpr-explained", "widgetized", "single-post", "post", "entry-content", "article-body", "available-content",
+    "body", "markup", "typography", "main-content", "social-science", "shared-reading", "relatedness", "newsletter-archive-article"
+  ]
+}

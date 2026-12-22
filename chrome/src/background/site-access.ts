@@ -1,7 +1,7 @@
 /** Inline buttons require a deliberate per-site optional permission grant. */
 export const PROVIDER_ORIGINS = [
   "https://chatgpt.com/*", "https://chat.openai.com/*", "https://claude.ai/*",
-  "https://notebook.google.com/*", "https://grok.com/*", "https://substack.com/*", "https://x.com/*",
+  "https://notebook.google.com/*", "https://notebooklm.google.com/*", "https://grok.com/*", "https://substack.com/*", "https://x.com/*",
   "https://gemini.google.com/*", "https://www.perplexity.ai/*", "https://perplexity.ai/*",
 ];
 const SCRIPT_ID = "reader-provider-buttons";

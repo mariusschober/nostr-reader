@@ -3,6 +3,7 @@ import { generateSecretKey, getEventHash, getPublicKey, finalizeEvent } from "no
 import * as nip44 from "nostr-tools/nip44";
 import type { SimplePool } from "nostr-tools/pool";
 import { publishPerRelay, publishQuorum, sealAndWrap, unwrapAndVerify } from "../src/nostr/transport.js";
+import { CHUNK_BYTES, MAX_CHUNKS, MAX_COMPRESSED_BYTES } from "../src/protocol/core.js";
 
 describe("NIP-59 roundtrip", () => {
   it("rejects a correctly signed seal containing unversioned rumor fields", async () => {
@@ -26,6 +27,16 @@ describe("NIP-59 roundtrip", () => {
     const { wrap } = await sealAndWrap({ senderSeckey: a, recipientPubkey: getPublicKey(b), payload });
     const out = await unwrapAndVerify({ wrap: wrap as never, recipientSeckey: b, expectedSenderPubkey: getPublicKey(a) });
     expect(out["transferId"]).toBe("t1");
+  });
+  it("keeps a full chunk under the 64 KiB that many relays allow for one event", async () => {
+    const payload = {
+      protocol: "reader/2", type: "chunk", transferId: "a".repeat(32), manifestId: "b".repeat(64), documentId: "c".repeat(64),
+      compressedSha256: "d".repeat(64), index: 511, count: 512, expiresAt: 1_800_000_000,
+      dataBase64: Buffer.alloc(CHUNK_BYTES, 7).toString("base64"),
+    };
+    const { wrap } = await sealAndWrap({ senderSeckey: generateSecretKey(), recipientPubkey: getPublicKey(generateSecretKey()), payload });
+    expect(JSON.stringify(wrap).length).toBeLessThan(65_536);
+    expect(CHUNK_BYTES * MAX_CHUNKS).toBeGreaterThanOrEqual(MAX_COMPRESSED_BYTES);
   });
   it("rejects untrusted sender", async () => {
     const a = generateSecretKey();

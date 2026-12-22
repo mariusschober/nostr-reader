@@ -18,7 +18,7 @@ Version 1 is intentionally not accepted as version 2.
 | Compressed maximum | 5 MiB |
 | Expanded maximum | 20 MiB |
 | Chunk maximum | 512 |
-| Chunk payload target | 24 KiB compressed bytes |
+| Chunk payload target | 16 KiB compressed bytes (an event of about 55 KB; many relays refuse events above 64 KiB) |
 | Relay write quorum | 2 matching positive publication results per payload |
 
 All IDs, hashes, public keys, and signatures use lowercase fixed-length hex.
@@ -182,12 +182,23 @@ Canonical Markdown is produced by:
 
 1. NFC normalization;
 2. CRLF/CR to LF;
-3. trailing space/tab removal per line;
+3. removal of white space at the end of every line;
 4. collapse runs to at most two blank lines;
 5. remove leading/trailing blank lines;
 6. append exactly one LF.
 
+White space here is this list and nothing else, because every runtime has its
+own idea of it: U+0009–U+000D, U+001C–U+0020, U+00A0, U+1680, U+180E,
+U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000. The byte order mark
+(U+FEFF) and the next-line control (U+0085) are text.
+
 `documentId = SHA-256(UTF-8(canonicalMarkdown))`.
+
+`wordCount` is a display hint. It counts the runs between white space (the list
+above without U+000B, U+001C–U+001F and U+180E), except inside fenced code,
+bare `http(s)` links, and markers: `-`, `*`, `+`, `>`, or decimal digits of any
+script followed by `.` or `)`. The receiver counts the stored text itself.
+`shared/test-vectors/text-v2.json` pins all of this for the four runtimes.
 
 The only v2 compression is deterministic RFC-1952 gzip: exactly one member,
 DEFLATE level 6, no optional header fields, `mtime=0`, `XFL=0`, and `OS=3`.
@@ -217,11 +228,18 @@ chunk count, capture metadata, and expiry. Every chunk binds `transferId`,
 `manifestId`, `documentId`, `compressedSha256`, index/count, and the same
 expiry. Chunks may arrive before the manifest, out of order, or more than once.
 
+The optional manifest fields `sourceName` (≤200), `sourceUrl` (≤2000), `author`
+(≤300), `publishedAt` (Unix seconds) and `language` (a language tag, ≤16) say
+what the page states about itself. A sender shortens a title or leaves out a
+link that exceeds its limit; neither may stop an article from being saved.
+
 Android commits a document only after all authenticated chunks match the
 manifest, contiguous indices are present, gzip size/hash/CRC and expanded size
-match, UTF-8 and canonicalization are exact, `documentId` and word count match,
-and the Room transaction succeeds. The document hash provides exactly-once
-local effect; exact replays produce a `duplicate` ACK rather than another row.
+match, UTF-8 is valid, `documentId` is the hash of the received text, and the
+Room transaction succeeds. The hash alone decides about the content: a receiver
+does not refuse a text because its own canonicalization or word count of it
+would differ. The document hash provides exactly-once local effect; exact
+replays produce a `duplicate` ACK rather than another row.
 
 Authenticated wrapper IDs are persisted in the same transaction as their
 staging/document effect. When a transfer completes, that transaction also

@@ -11,25 +11,43 @@ public enum ReaderCore {
     public static let maxExpandedBytes = 20 * 1024 * 1024
     public static let maxChunks = 512
 
+    /// What PROTOCOL.md counts as white space. Every runtime uses this list and never its own
+    /// idea of white space, so that the same article has the same id everywhere.
+    static func isLineSpace(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x09...0x0D, 0x1C...0x20, 0xA0, 0x1680, 0x180E, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Between two words: the same list without the control characters and U+180E.
+    static func isWordSpace(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0B, 0x1C...0x1F, 0x180E: return false
+        default: return isLineSpace(scalar)
+        }
+    }
+
     public static func canonicalize(_ input: String) -> String {
-        var s = input.precomposedStringWithCanonicalMapping
+        let newline: Unicode.Scalar = "\n"
+        let lf = input.precomposedStringWithCanonicalMapping
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        let lines = s.components(separatedBy: "\n").map {
-            $0.replacingOccurrences(of: "[ \\t]+$", with: "", options: .regularExpression)
-        }
-        var collapsed: [String] = []
+        var out = String.UnicodeScalarView()
         var blanks = 0
-        for l in lines {
-            if l.trimmingCharacters(in: .whitespaces).isEmpty {
-                blanks += 1
-                if blanks <= 2 { collapsed.append("") }
-            } else { blanks = 0; collapsed.append(l) }
+        for raw in lf.unicodeScalars.split(separator: newline, omittingEmptySubsequences: false) {
+            guard let last = raw.lastIndex(where: { !isLineSpace($0) }) else {
+                if !out.isEmpty { blanks = min(2, blanks + 1) }
+                continue
+            }
+            if !out.isEmpty { out.append(contentsOf: repeatElement(newline, count: blanks + 1)) }
+            out.append(contentsOf: raw[...last])
+            blanks = 0
         }
-        s = collapsed.joined(separator: "\n")
-        while s.hasPrefix("\n") { s.removeFirst() }
-        while s.hasSuffix("\n") { s.removeLast() }
-        return s + "\n"
+        out.append(newline)
+        return String(out)
     }
 
     public static func sha256Hex(_ bytes: Data) -> String {
@@ -45,23 +63,28 @@ public enum ReaderCore {
         nowSecs - syncWindowDays * 86400
     }
 
-    static let skipTokens = try! NSRegularExpression(pattern: "^[-*+>]+$|^\\d+[.)]$")
-
+    /// A display hint: a receiver counts again and never refuses an article over this number.
     public static func wordCount(_ canonical: String) -> Int {
+        let newline: Unicode.Scalar = "\n"
         var inFence = false
-        var n = 0
-        for line in canonical.components(separatedBy: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("```") { inFence.toggle(); continue }
+        var count = 0
+        for raw in canonical.unicodeScalars.split(separator: newline) {
+            guard let first = raw.firstIndex(where: { !isLineSpace($0) }),
+                  let last = raw.lastIndex(where: { !isLineSpace($0) }) else { continue }
+            let line = raw[first...last]
+            if line.starts(with: "```".unicodeScalars) { inFence.toggle(); continue }
             if inFence { continue }
-            for w in t.components(separatedBy: .whitespaces).filter({ !$0.isEmpty }) {
-                if w.hasPrefix("http://") || w.hasPrefix("https://") { continue }
-                let r = NSRange(w.startIndex..., in: w)
-                if skipTokens.firstMatch(in: w, range: r) != nil { continue }
-                n += 1
-            }
+            for word in line.split(whereSeparator: isWordSpace) where isWord(word) { count += 1 }
         }
-        return n
+        return count
+    }
+
+    /// Bare links and the markers of lists and quotes are not words.
+    static func isWord(_ word: Substring.UnicodeScalarView) -> Bool {
+        if word.starts(with: "http://".unicodeScalars) || word.starts(with: "https://".unicodeScalars) { return false }
+        if word.allSatisfy({ "-*+>".unicodeScalars.contains($0) }) { return false }
+        guard word.count > 1, let mark = word.last, mark == "." || mark == ")" else { return true }
+        return !word.dropLast().allSatisfy { $0.properties.generalCategory == .decimalNumber }
     }
 
     public static func readingMinutes(_ words: Int) -> Int { max(1, (words + 224) / 225) }

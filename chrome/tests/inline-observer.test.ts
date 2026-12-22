@@ -198,4 +198,27 @@ describe("production inline observer", () => {
     await settle(0);
     expect(captured).toHaveLength(0); // programmatic click is not confirmation
   });
+
+  it("offers no Save when a page has a title but no text", async () => {
+    await start('<h1>Account overview</h1><nav><a href="/a">Start</a></nav>', "https://example.org/account");
+    await toolbar();
+    expect(captured).toHaveLength(0);
+    expect(preview!.textContent).toContain("No article text here");
+    const [save, close] = [...preview!.querySelectorAll("button")];
+    expect([save!.hidden, save!.disabled, close!.hidden]).toEqual([true, true, false]);
+  });
+
+  it("does not save an answer that is still being written", async () => {
+    await start(`<section aria-busy="true">${chatgpt("answer")}</section>`);
+    await toolbar();
+    expect(captured).toHaveLength(0);
+    document.querySelector("section")!.setAttribute("aria-busy", "false");
+    await toolbar();
+    expect(captured).toHaveLength(1);
+  });
+
+  it("watches provider sites only, and never an ordinary page", async () => {
+    await start("<article><p>Text</p></article>", "https://example.org/a");
+    expect(observers).toHaveLength(0);
+  });
 });

@@ -3,6 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 pub const READER_PROTOCOL: &str = "reader/2";
 pub const SYNC_WINDOW_DAYS: i64 = 10;
@@ -13,32 +14,40 @@ pub const MAX_CHUNKS: usize = 512;
 pub const MAX_TITLE_LEN: usize = 500;
 pub const MAX_URL_LEN: usize = 2000;
 
+/// What PROTOCOL.md counts as white space. Every runtime uses this list and never its own idea of
+/// white space (`char::is_whitespace` differs from Java, JavaScript and Swift).
+fn is_line_space(c: char) -> bool {
+    matches!(c,
+        '\t'..='\r' | '\u{1c}'..=' ' | '\u{a0}' | '\u{1680}' | '\u{180e}' | '\u{2000}'..='\u{200a}'
+        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
+}
+
+/// Between two words: the same list without the control characters and U+180E.
+fn is_word_space(c: char) -> bool {
+    is_line_space(c) && !matches!(c, '\u{b}' | '\u{1c}'..='\u{1f}' | '\u{180e}')
+}
+
 /// Canonicalize markdown per PROTOCOL.md. Returns canonical text.
 pub fn canonicalize(input: &str) -> String {
     let nfc: String = input.nfc().collect();
     let lf = nfc.replace("\r\n", "\n").replace('\r', "\n");
-    let mut out_lines: Vec<String> = Vec::new();
-    for line in lf.lines() {
-        out_lines.push(line.trim_end().to_string());
-    }
-    let mut collapsed: Vec<String> = Vec::new();
+    let mut out = String::with_capacity(lf.len() + 1);
     let mut blanks = 0;
-    for l in out_lines {
-        if l.trim().is_empty() {
-            blanks += 1;
-            if blanks <= 2 {
-                collapsed.push(String::new());
-            }
-        } else {
-            blanks = 0;
-            collapsed.push(l);
+    for raw in lf.split('\n') {
+        let line = raw.trim_end_matches(is_line_space);
+        if line.is_empty() {
+            blanks = if out.is_empty() { 0 } else { (blanks + 1).min(2) };
+            continue;
         }
+        if !out.is_empty() {
+            out.push('\n');
+            (0..blanks).for_each(|_| out.push('\n'));
+        }
+        out.push_str(line);
+        blanks = 0;
     }
-    let mut s = collapsed.join("\n");
-    // Drop a body H1 that duplicates the title is done by callers with metadata;
-    // core guarantees the mechanical normal form only.
-    s = s.trim_matches('\n').to_string() + "\n";
-    s
+    out.push('\n');
+    out
 }
 
 /// Escape literal plain-text so it is never interpreted as markdown.
@@ -141,12 +150,13 @@ pub fn sync_since(now_secs: i64) -> i64 {
     now_secs - SYNC_WINDOW_DAYS * 86400
 }
 
-/// Count readable words (excludes fenced code + raw URLs, best-effort).
+/// Count readable words (excludes fenced code, bare links and list markers). A display hint: a
+/// receiver counts again and never refuses an article over this number.
 pub fn word_count(canonical: &str) -> usize {
     let mut in_fence = false;
     let mut n = 0;
-    for line in canonical.lines() {
-        let t = line.trim();
+    for line in canonical.split('\n') {
+        let t = line.trim_matches(is_line_space);
         if t.starts_with("```") {
             in_fence = !in_fence;
             continue;
@@ -154,21 +164,27 @@ pub fn word_count(canonical: &str) -> usize {
         if in_fence {
             continue;
         }
-        for w in t.split_whitespace() {
-            if w.starts_with("http://") || w.starts_with("https://") {
-                continue;
-            }
-            // Skip standalone list/quote markers so counts match TS/Kotlin/Swift.
-            let marker = (w.chars().all(|c| matches!(c, '-' | '*' | '+' | '>')))
-                || (w.len() >= 2 && w[..w.len() - 1].chars().all(|c| c.is_ascii_digit())
-                    && matches!(w.chars().last(), Some('.') | Some(')')));
-            if marker {
-                continue;
-            }
-            n += 1;
-        }
+        n += t.split(is_word_space).filter(|w| !w.is_empty() && is_word(w)).count();
     }
     n
+}
+
+fn is_word(w: &str) -> bool {
+    if w.starts_with("http://") || w.starts_with("https://") {
+        return false;
+    }
+    if w.chars().all(|c| matches!(c, '-' | '*' | '+' | '>')) {
+        return false;
+    }
+    match w.strip_suffix(['.', ')']) {
+        Some(number) => number.is_empty() || !number.chars().all(is_decimal_digit),
+        None => true,
+    }
+}
+
+/// Unicode general category Nd.
+fn is_decimal_digit(c: char) -> bool {
+    c.general_category() == GeneralCategory::DecimalNumber
 }
 
 pub fn reading_minutes(word_count: usize) -> u32 {
@@ -255,6 +271,19 @@ mod tests {
             document_id(md),
             "78dad25a190e768000a895240766cbbcaab76c3d49db0129b5ba703ce5bff2d8"
         );
+    }
+
+    #[test]
+    fn text_vectors_agree_with_every_other_runtime() {
+        let fixture: Value = serde_json::from_str(include_str!("../../shared/test-vectors/text-v2.json")).unwrap();
+        for vector in fixture["vectors"].as_array().unwrap() {
+            let name = vector["name"].as_str().unwrap();
+            let canonical = vector["canonicalMarkdown"].as_str().unwrap();
+            assert_eq!(canonicalize(vector["source"].as_str().unwrap()), canonical, "{name}");
+            assert_eq!(canonicalize(canonical), canonical, "{name}");
+            assert_eq!(document_id(canonical), vector["documentId"].as_str().unwrap(), "{name}");
+            assert_eq!(word_count(canonical) as u64, vector["words"].as_u64().unwrap(), "{name}");
+        }
     }
 
     #[test]

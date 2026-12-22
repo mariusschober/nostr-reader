@@ -1,6 +1,7 @@
 // Content scripts own capture gestures and feedback, never transport keys.
-import { adapterFor, pickResponse, isEditableContext, isSafeMountTarget } from "../providers/adapters.js";
+import { adapterFor, pickResponse, isEditableContext, isProviderSite, isSafeMountTarget, isStreaming } from "../providers/adapters.js";
 import { extractGeneric, meaningfulSelection, selectionDocument } from "../extraction/pipeline.js";
+import { readSelection, type SelectionSnapshot } from "../extraction/selection.js";
 
 import { CaptureFeedback } from "./capture-feedback.js";
 import { isCaptureFeedbackState } from "../protocol/capture-feedback.js";
@@ -17,6 +18,10 @@ const mounted = new WeakMap<HTMLElement, {
   remounts: number;
   retry?: ReturnType<typeof setTimeout>;
 }>();
+// Only attributes that decide whether a control may exist or is enabled;
+// `style` alone changes many times a second while an answer is written.
+const MOUNT_ATTRIBUTES = ["aria-busy", "aria-hidden", "class", "contenteditable", "data-is-streaming", "data-lexical-editor",
+  "data-message-author-role", "data-role", "data-testid", "hidden", "role"];
 const REMOUNT_COOLDOWN_MS = 5000;
 const MAX_REMOUNTS = 2;
 const ownedControls = new WeakSet<HTMLButtonElement>();
@@ -76,11 +81,14 @@ function previewUncertain(doc: Awaited<ReturnType<typeof extractGeneric>>): void
   const panel = document.createElement("section");
   panel.setAttribute("role", "dialog"); panel.setAttribute("aria-label", "Review extracted article");
   panel.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:2147483647;box-sizing:border-box;width:min(440px,calc(100vw - 40px));max-height:80vh;overflow:auto;padding:20px;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:12px;font:16px system-ui;color-scheme:light dark";
-  const heading = document.createElement("h2"); heading.textContent = "Check this capture";
-  const description = document.createElement("p"); description.textContent = "Reader is uncertain about this article. Save the extracted text below, or close this preview and select exactly what you want.";
+  const empty = doc.hasBody === false || !doc.markdown.trim();
+  const heading = document.createElement("h2"); heading.textContent = empty ? "No article text here" : "Check this capture";
+  const description = document.createElement("p"); description.textContent = empty
+    ? "Reader found a title but no text to read on this page. Select the text you want, then press Reader again."
+    : "Reader is uncertain about this article. Save the extracted text below, or close this preview and select exactly what you want.";
   const preview = document.createElement("pre"); preview.style.cssText = "white-space:pre-wrap;max-height:35vh;overflow:auto;font:14px system-ui";
   preview.textContent = doc.markdown.slice(0, 2400) + (doc.markdown.length > 2400 ? "\n… Preview shortened; Save keeps the full extraction." : "");
-  const save = document.createElement("button"); save.textContent = "Save extracted article"; save.disabled = !doc.markdown.trim();
+  const save = document.createElement("button"); save.textContent = "Save extracted article"; save.disabled = empty; save.hidden = empty; preview.hidden = empty;
   save.addEventListener("click", event => {
     if (!event.isTrusted) return;
     dismiss();
@@ -98,13 +106,21 @@ function previewUncertain(doc: Awaited<ReturnType<typeof extractGeneric>>): void
   panel.append(heading, description, preview, save, close); root.append(panel); document.documentElement.append(host); (save.disabled ? close : save).focus();
 }
 
-async function captureForToolbar(selectionSnapshot?: string): Promise<void> {
+/** What was selected before Reader's own nodes could enter the range. */
+function selectedNow(snapshot: unknown): SelectionSnapshot {
+  if (typeof snapshot === "string") return { text: snapshot, html: "" };
+  const given = snapshot as Partial<SelectionSnapshot> | null | undefined;
+  if (typeof given?.text === "string") return { text: given.text, html: typeof given.html === "string" ? given.html : "" };
+  return readSelection();
+}
+
+async function captureForToolbar(selectionSnapshot?: unknown): Promise<void> {
   // Read before feedback inserts its UI into a live select-all range.
-  const sel = selectionSnapshot ?? window.getSelection()?.toString() ?? "";
+  const sel = selectedNow(selectionSnapshot);
   const captureId = crypto.randomUUID();
   beginCapture(captureId);
   try {
-    if (meaningfulSelection(sel)) {
+    if (meaningfulSelection(sel.text)) {
       await sendCapture({ ...selectionDocument(sel, location.href, document.title), sourceType: "selection" }, captureId);
       return;
     }
@@ -112,13 +128,18 @@ async function captureForToolbar(selectionSnapshot?: string): Promise<void> {
     if (adapter) {
       const picked = pickResponse(adapter.findAssistantResponses(document));
       if (picked) {
+        if (isStreaming(picked)) {
+          feedback.update(captureId, "error", "This answer is still being written. Save it when it has finished.");
+          return;
+        }
         await sendCapture({ ...adapter.extractResponse(picked, adapter.extractConversationTitle(document) ?? document.title, location.href), sourceType: adapter.id }, captureId);
         return;
       }
     }
     const doc = await extractGeneric(document, location.href);
     if (doc.confidence === "low") {
-      feedback.update(captureId, "error", "Check the capture preview, or select the text you want.");
+      feedback.update(captureId, "error", doc.hasBody === false
+        ? "No article text found. Select the text you want." : "Check the capture preview, or select the text you want.");
       previewUncertain(doc);
       return;
     }
@@ -147,7 +168,7 @@ function mountInlineButtons(root: ParentNode = document): void {
     // A response replacement may retain a cloned control. Keep at most one.
     controls.slice(1).forEach(node => node.remove());
     const existing = controls[0];
-    const streaming = !!response.closest('[aria-busy="true"], [data-is-streaming="true"]');
+    const streaming = isStreaming(response);
     if (existing) {
       const parent = existing.parentElement;
       const poisoned =
@@ -234,14 +255,23 @@ if (!owner.readerCaptureInstalled) {
       sendResponse({ ok: true });
       return false;
     }
+    if (msg?.kind === "reader-read-selection") {
+      // The context menu names a frame; answer with that frame's own selection.
+      const sel = readSelection();
+      sendResponse({ ok: true, text: sel.text, markdown: meaningfulSelection(sel.text)
+        ? selectionDocument(sel, location.href, document.title).markdown : "" });
+      return false;
+    }
     if (msg?.kind !== "reader-capture-now") return false;
-    void captureForToolbar(typeof msg.selectionSnapshot === "string" ? msg.selectionSnapshot : undefined)
+    void captureForToolbar(msg.selectionSnapshot)
       .then(() => sendResponse({ ok: true }));
     return true;
   });
   let scheduled = false;
   const dirty = new Set<ParentNode>();
-  new MutationObserver(changes => {
+  // Ordinary pages have no inline buttons, so there is nothing to watch: a
+  // whole-document observer would only cost battery on every animated page.
+  if (isProviderSite(location.href)) new MutationObserver(changes => {
     for (const change of changes) {
       // Ignore our own button insertion; its parent is the action row, not
       // a data-reader-ui node, so filter addedNodes explicitly.
@@ -274,6 +304,6 @@ if (!owner.readerCaptureInstalled) {
       const roots = [...dirty]; dirty.clear();
       for (const root of roots) try { mountInlineButtons(root); } catch {}
     }, 300);
-  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: MOUNT_ATTRIBUTES });
   try { mountInlineButtons(); } catch {}
 }

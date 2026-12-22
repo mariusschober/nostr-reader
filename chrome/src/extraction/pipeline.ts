@@ -5,6 +5,9 @@ import Defuddle from "defuddle";
 import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
 import { escapePlainText } from "../protocol/core.js";
+import { focusOnArticle, readPageShape, stripFurniture, type PageShape } from "./furniture.js";
+import { normalizeStructure } from "./normalize.js";
+import type { SelectionSnapshot } from "./selection.js";
 
 export interface CapturedDocument {
   title: string;
@@ -12,23 +15,62 @@ export interface CapturedDocument {
   sourceUrl: string;
   confidence: "high" | "low";
   reason?: string;
+  /** False when nothing but a title was found: there is nothing to save. */
+  hasBody?: boolean;
+  author?: string;
+  siteName?: string;
+  /** Seconds since the epoch, as the publisher states it. */
+  publishedAt?: number;
+  language?: string;
 }
 
-const turndown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
+// Lines end with a backslash, not two spaces: the canonical form strips
+// trailing spaces, which silently joined every hard-broken line.
+const turndown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced", bulletListMarker: "-", br: "\\" });
 turndown.addRule("reader-code", {
   filter: "pre",
   replacement: (_content, node) => {
     const text = node.textContent ?? "";
+    const language = /language-([a-z0-9+#.-]+)/.exec((node as Element).querySelector?.("code")?.className ?? "")?.[1] ?? "";
     const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map(value => value.length));
     const fence = "`".repeat(Math.max(3, longest + 1));
-    return `\n\n${fence}\n${text.replace(/\n$/, "")}\n${fence}\n\n`;
+    return `\n\n${fence}${language}\n${text.replace(/\n$/, "")}\n${fence}\n\n`;
+  },
+});
+turndown.addRule("reader-strike", {
+  filter: ["del", "s"],
+  replacement: content => content.trim() ? `~~${content}~~` : content,
+});
+turndown.addRule("reader-term", {
+  filter: node => node.nodeName === "DT",
+  replacement: content => content.trim() ? `\n\n**${content.trim()}**\n\n` : "",
+});
+turndown.addRule("reader-caption", {
+  // A caption follows its picture as one emphasised line.
+  filter: "figcaption",
+  replacement: content => {
+    const text = content.trim();
+    if (!text) return "";
+    return /[*_\n]/.test(text) ? `\n\n${text}\n\n` : `\n\n*${text}*\n\n`;
+  },
+});
+turndown.addRule("reader-image", {
+  filter: "img",
+  replacement: (_content, node) => {
+    const image = node as Element;
+    const alt = (image.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim().slice(0, 300).replace(/([\\[\]])/g, "\\$1");
+    const src = image.getAttribute("src") ?? "";
+    // Inline data would put megabytes of base64 into the article text.
+    if (!/^https?:\/\//i.test(src)) return alt ? `![${alt}]()` : "";
+    return `![${alt}](${/[()\s<>]/.test(src) ? `<${src.replace(/[<>\s]/g, encodeURIComponent)}>` : src})`;
   },
 });
 turndown.addRule("reader-table", {
   filter: "table",
   replacement: (_content, node) => {
     const rows = [...(node as HTMLTableElement).rows].map(row => [...row.cells].map(cell =>
-      turndown.turndown(cell.innerHTML).trim().replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>")));
+      turndown.turndown(cell.innerHTML).trim().replace(/\|/g, "\\|").replace(/^\s*[-*+]\s+/gm, "• ")
+        .replace(/\\?\r?\n(?:\s*\n)*/g, "<br>")));
     if (!rows.length) return "";
     const width = Math.max(...rows.map(row => row.length));
     const render = (row: string[]) => `| ${Array.from({ length: width }, (_, index) => row[index] ?? "").join(" | ")} |`;
@@ -151,44 +193,24 @@ function joinBoundary(el: Element, side: "before" | "after"): boolean {
 
 function sanitizeHtml(html: string): string {
   const clean = DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: ["p", "h1", "h2", "h3", "h4", "br", "strong", "em", "b", "i", "a", "ul", "ol", "li", "blockquote", "pre", "code", "table", "thead", "tbody", "tr", "th", "td", "img", "hr"],
-    ALLOWED_ATTR: ["href", "src", "alt", "title", "start"],
+    // Every block tag that is dropped here glues the text of its neighbours
+    // together, so the harmless ones stay until Markdown has seen them.
+    ALLOWED_TAGS: ["p", "h1", "h2", "h3", "h4", "h5", "h6", "br", "strong", "em", "b", "i", "a", "ul", "ol", "li", "blockquote", "pre", "code",
+      "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td", "img", "hr", "div", "section", "article", "main", "header", "footer",
+      "figure", "figcaption", "dl", "dt", "dd", "del", "s", "address"],
+    ALLOWED_ATTR: ["href", "src", "alt", "title", "start", "class"],
   }) as unknown as string;
   return String(clean);
 }
 
-// Conservative pre-strip on a clone: cookie/consent, ads, nav/footer,
-// newsletter asides, comment sections. Never touches <main>/<article>.
-function stripNoise(root: ParentNode): void {
-  const sels = [
-    "script", "style", "noscript", "template", "[hidden]",
-    '[class*="cookie" i]', '[id*="cookie" i]',
-    '[class*="consent" i]', '[id*="consent" i]',
-    '[class*="gdpr" i]',
-    ".ads", '[class*="advert" i]', '[id*="advert" i]',
-    "header nav", "nav",
-    "footer",
-    "aside",
-    '[class*="newsletter" i]', '[class*="signup" i]',
-    '[class*="comment" i]', '[id*="comment" i]',
-    '[class*="related-article" i]', '[class*="recommend" i]',
-  ];
-  for (const sel of sels) {
-    try {
-      for (const el of [...(root as Document).querySelectorAll(sel)]) {
-        const t = el as HTMLElement;
-        // Never strip inside the main article element itself.
-        if (t.closest("main article, article")) {
-          if (!/cookie|consent|advert|newsletter|comment/i.test(t.className?.toString?.() ?? "")) continue;
-        }
-        t.remove();
-      }
-    } catch { /* next selector */ }
-  }
-}
-
 export function mdFromHtml(html: string): string {
-  return turndown.turndown(sanitizeHtml(html)).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  return turndown.turndown(sanitizeHtml(html))
+    .replace(/[ \t]+$/gm, "")
+    // Two breaks in a row were a paragraph on the page.
+    .replace(/(?:\\\n[ \t]*){2,}/g, "\n\n")
+    .replace(/\\\n(?=\n|$)/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim() + "\n";
 }
 
 function score(md: string, sourceText: string): number {
@@ -201,55 +223,138 @@ function score(md: string, sourceText: string): number {
   return s;
 }
 
-export async function extractGeneric(doc: Document, url: string): Promise<CapturedDocument> {
-  const sourceText = doc.body?.innerText ?? doc.body?.textContent ?? "";
-  // Read the real computed display from the live page once per node and carry
-  // per-element identity to each clone before stripping. Clones are detached
-  // and cannot resolve styles themselves.
-  const isVisualBlock = (el: Element): boolean => isVisualBlockElement(el);
-  // 1. Defuddle on a cleaned clone (primary). Defuddle lifts the article
-  // H1 into its title field, so keep it for the title fallback below.
-  let defuddleMd = "";
-  let defuddleTitle = "";
-  try {
-    const clone = doc.cloneNode(true) as Document;
-    markVisualBlocks(doc, clone);
-    stripNoise(clone);
-    separateVisuallyBlockInline(clone, isVisualBlock);
-    const parsed = new Defuddle(clone, { markdown: false, url: url }).parse();
-    defuddleMd = mdFromHtml(String(parsed.content ?? ""));
-    defuddleTitle = String(parsed.title ?? "").trim();
-  } catch { defuddleMd = ""; }
-  const sD = score(defuddleMd, sourceText);
-  // 2. Readability fallback only when Defuddle did not produce a high-confidence extraction.
-  let readabilityMd = "";
-  let sR = -Infinity;
-  if (sD < 1) {
-    try {
-      const clone2 = doc.cloneNode(true) as Document;
-      markVisualBlocks(doc, clone2);
-      stripNoise(clone2);
-      separateVisuallyBlockInline(clone2, isVisualBlock);
-      const art = new Readability(clone2 as never).parse();
-      if (art?.content) readabilityMd = mdFromHtml(sanitizeHtml(art.content));
-      sR = score(readabilityMd, sourceText);
-    } catch { readabilityMd = ""; }
-  }
-  const best = sD >= sR ? defuddleMd : readabilityMd;
-  const og = doc.querySelector("meta[property='og:title']")?.getAttribute("content")?.trim();
-  const h1 = doc.querySelector("main h1, article h1")?.textContent?.trim();
-  const title = (og || (defuddleTitle && defuddleTitle !== doc.title ? defuddleTitle : "") || h1 || doc.title || url).trim().slice(0, 500) || url;
-  const withTitle = (md: string): string => {
-    if (!md || md.includes(title)) return md;
-    return `# ${title}\n\n${md}`;
-  };
-  if (!best || best.split(/\s+/).length < 30) {
-    return { title, markdown: withTitle(best || ""), sourceUrl: url, confidence: "low", reason: "could not identify article confidently" };
-  }
-  return { title, markdown: withTitle(best), sourceUrl: url, confidence: Math.max(sD, sR) >= 1 ? "high" : "low", reason: Math.max(sD, sR) >= 1 ? undefined : "Article extraction is uncertain" };
+const cleanText = (value: string | null | undefined): string => (value ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+
+/** Compare what a reader sees: no Markdown escapes, straight quotes, one case. */
+function comparable(value: string): string {
+  return cleanText(value.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, "$1").replace(/[*_`#]/g, ""))
+    .replace(/[\u2018\u2019\u201b]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2010-\u2015]/g, "-")
+    .toLowerCase();
 }
 
-export function selectionDocument(sel: string, url: string, title: string): CapturedDocument {
+function meta(doc: Document, selector: string): string {
+  return cleanText(doc.querySelector(selector)?.getAttribute("content"));
+}
+
+function chooseTitle(doc: Document, shape: PageShape, extracted: string, url: string): string {
+  const heading = cleanText(shape.title?.textContent);
+  const declared = meta(doc, "meta[property='og:title']");
+  // "Reading - Wikipedia" above a page headed "Reading": the heading is the title.
+  if (declared && heading.length >= 4) {
+    const rest = declared.toLowerCase().startsWith(heading.toLowerCase()) ? declared.slice(heading.length) : null;
+    if (rest !== null && (!rest || /^\s+[-\u2013\u2014|:\u00b7]\s+\S/.test(rest))) return heading.slice(0, 500);
+  }
+  return (declared || (extracted && extracted !== doc.title ? extracted : "") || heading || cleanText(doc.title) || url).slice(0, 500) || url;
+}
+
+function withTitle(markdown: string, title: string): string {
+  if (!markdown.trim() || comparable(markdown.slice(0, 1200)).includes(comparable(title))) return markdown;
+  return `# ${escapePlainText(title)}\n\n${markdown}`;
+}
+
+function publishedSeconds(value: string): number | undefined {
+  const time = Date.parse(value);
+  // A manifest holds whole seconds; anything before the web or in the future
+  // is a template default, not a date.
+  if (!Number.isFinite(time) || time < Date.UTC(1990, 0, 1) || time > Date.now() + 86_400_000) return undefined;
+  return Math.floor(time / 1000);
+}
+
+export async function extractGeneric(doc: Document, url: string): Promise<CapturedDocument> {
+  const sourceText = doc.body?.innerText ?? doc.body?.textContent ?? "";
+  const base = doc.baseURI && /^https?:/i.test(doc.baseURI) ? doc.baseURI : url;
+  // Read the real computed display from the live page once per node and carry
+  // per-element identity to the clone before stripping. Clones are detached
+  // and cannot resolve styles themselves.
+  const clean = doc.cloneNode(true) as Document;
+  markVisualBlocks(doc, clean);
+  const shape = readPageShape(clean);
+  stripFurniture(clean, shape);
+  focusOnArticle(clean, shape);
+  normalizeStructure(clean, base);
+  separateVisuallyBlockInline(clean, isVisualBlockElement);
+
+  let best = "";
+  let bestScore = -Infinity;
+  const consider = (markdown: string) => {
+    const value = score(markdown, sourceText);
+    if (value > bestScore) { best = markdown; bestScore = value; }
+  };
+  // 1. Defuddle (primary). It lifts the article H1 into its title field, so
+  // keep it for the title fallback below.
+  let extracted = "";
+  let details: Pick<CapturedDocument, "author" | "siteName" | "publishedAt" | "language"> = {};
+  try {
+    const parsed = new Defuddle(clean.cloneNode(true) as Document, { markdown: false, url }).parse();
+    consider(mdFromHtml(String(parsed.content ?? "")));
+    extracted = cleanText(parsed.title);
+    details = {
+      author: cleanText(parsed.author).slice(0, 300) || undefined,
+      siteName: cleanText(parsed.site).slice(0, 200) || undefined,
+      publishedAt: publishedSeconds(String(parsed.published ?? "")),
+      language: cleanText((parsed as { language?: string }).language).slice(0, 16) || undefined,
+    };
+  } catch { /* Readability below */ }
+  // 2. Readability only when Defuddle did not produce a confident extraction.
+  if (bestScore < 1) {
+    try {
+      const parsed = new Readability(clean.cloneNode(true) as never).parse();
+      if (parsed?.content) consider(mdFromHtml(parsed.content));
+      details.author ??= cleanText(parsed?.byline).slice(0, 300) || undefined;
+      details.siteName ??= cleanText(parsed?.siteName).slice(0, 200) || undefined;
+    } catch { /* the page's own article element below */ }
+  }
+  // 3. The page marks its article itself: never end with a title and no text
+  // because two heuristics disagreed with it.
+  if (bestScore < 1 && shape.article) consider(mdFromHtml(shape.article.innerHTML));
+
+  const title = chooseTitle(doc, shape, extracted, url);
+  const language = details.language ?? (cleanText(doc.documentElement?.getAttribute("lang")).slice(0, 16) || undefined);
+  details = {
+    ...details,
+    language,
+    author: details.author ?? (meta(doc, "meta[name='author']").slice(0, 300) || undefined),
+    siteName: details.siteName ?? (meta(doc, "meta[property='og:site_name']").slice(0, 200) || undefined),
+    publishedAt: details.publishedAt ?? publishedSeconds(meta(doc, "meta[property='article:published_time']")),
+  };
+  const heading = comparable(title);
+  const body = best.split("\n").filter(line => !(line.startsWith("#") && comparable(line) === heading)).join("\n").trim();
+  const confident = bestScore >= 1 && body.split(/\s+/).length >= 30;
+  return {
+    title,
+    markdown: withTitle(best, title),
+    sourceUrl: url,
+    confidence: confident ? "high" : "low",
+    ...(confident ? {} : { reason: body ? "Article extraction is uncertain" : "No article text found on this page" }),
+    hasBody: body.length > 0,
+    ...details,
+  };
+}
+
+const letters = (value: string): string => value.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
+
+/** Selected markup as Markdown, or null when it is not what the person saw. */
+function selectedMarkdown(selected: SelectionSnapshot, url: string): string | null {
+  if (!selected.html) return null;
+  const page = new DOMParser().parseFromString(selected.html, "text/html");
+  const formulas = page.querySelector(".katex, math, mjx-container, .MathJax") !== null;
+  normalizeStructure(page.body, url);
+  // Hidden menus and duplicate labels are part of the markup but were never
+  // visible, so the shown text decides whether the markup may be used.
+  const shown = letters(selected.text).length;
+  const carried = letters(page.body.textContent ?? "").length;
+  if (!formulas && Math.abs(carried - shown) > Math.max(2, shown * 0.03)) return null;
+  const markdown = mdFromHtml(page.body.innerHTML);
+  return markdown.trim() ? markdown : null;
+}
+
+export function selectionDocument(selected: string | SelectionSnapshot, url: string, title: string): CapturedDocument {
+  const snapshot = typeof selected === "string" ? { text: selected, html: "" } : selected;
+  let markdown: string | null = null;
+  try { markdown = selectedMarkdown(snapshot, url); } catch { /* the exact text below */ }
   // Literal user selection: escape so it is never parsed as markdown source.
-  return { title: title || "Selection", markdown: escapePlainText(sel.trim()) + "\n", sourceUrl: url, confidence: "high" };
+  return {
+    title: title.trim() || "Selection", markdown: markdown ?? escapePlainText(snapshot.text.trim()) + "\n",
+    sourceUrl: url, confidence: "high", hasBody: true,
+  };
 }

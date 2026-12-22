@@ -1,6 +1,11 @@
 package com.reader.app
 
 import com.reader.app.core.ReaderCore
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,6 +21,23 @@ class ReaderCoreTest {
   @Test
   fun canonicalizationNormalizes() {
     assertEquals("a\n\n\nb\n", ReaderCore.canonicalize("a\r\n\r\n\r\n\r\nb   \n"))
+  }
+
+  @Test
+  fun agreesWithEveryOtherRuntimeOnWhiteSpaceIdsAndWordCounts() {
+    val fixture = Json.parseToJsonElement(
+      checkNotNull(javaClass.classLoader?.getResourceAsStream("text-v2.json")) { "shared text-v2.json test resource missing" }
+        .bufferedReader().use { it.readText() },
+    ).jsonObject
+    for (element in fixture["vectors"]!!.jsonArray) {
+      val vector = element.jsonObject
+      val name = vector["name"]!!.jsonPrimitive.content
+      val canonical = vector["canonicalMarkdown"]!!.jsonPrimitive.content
+      assertEquals(name, canonical, ReaderCore.canonicalize(vector["source"]!!.jsonPrimitive.content))
+      assertEquals(name, canonical, ReaderCore.canonicalize(canonical))
+      assertEquals(name, vector["documentId"]!!.jsonPrimitive.content, ReaderCore.documentId(canonical))
+      assertEquals(name, vector["words"]!!.jsonPrimitive.int, ReaderCore.wordCount(canonical))
+    }
   }
 
   @Test

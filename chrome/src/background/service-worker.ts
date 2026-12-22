@@ -9,7 +9,7 @@ import { CAPTURE_FEEDBACK_TEXT, type CaptureFeedbackRoute, type CaptureFeedbackS
 import { SimplePool } from "nostr-tools/pool";
 import { getPublicKey } from "nostr-tools/pure";
 import {
-  READER_PROTOCOL, escapePlainText, canonicalize, documentId, sha256HexBytes, MAX_EXPANDED_BYTES, wordCount, syncSince, checkLimits,
+  CHUNK_BYTES, READER_PROTOCOL, escapePlainText, canonicalize, documentId, sha256HexBytes, MAX_EXPANDED_BYTES, wordCount, syncSince, checkLimits,
 } from "../protocol/core.js";
 import { deterministicGzip, decodeReaderGzip } from "../protocol/codec.js";
 import {
@@ -30,6 +30,7 @@ import {
   validatePairComplete,
   validatePairResponse,
 } from "../protocol/pairing.js";
+import { articleDetails } from "../protocol/details.js";
 import { manifestIdentity, validateEndpointAck } from "../protocol/messages.js";
 import {
   configuredRelays,
@@ -60,6 +61,7 @@ import {
   isValidXOnlyPubkey,
 } from "../protocol/device-binding.js";
 
+import { readSelection } from "../extraction/selection.js";
 import {
   STRICT_CAPTURE_ID, captureRecord, insertCapture, outboxAll, outboxChunks, outboxGet, outboxPut,
   pruneCaptureIds, retainedCaptures, settleTransfer, type CaptureIdStatus, type OutboxItem,
@@ -295,10 +297,20 @@ async function existingCapture(captureId: string): Promise<CaptureResult | undef
 }
 
 // ---- Send pipeline ----
-export async function queueCapture(raw: { title: string; markdown: string; sourceUrl?: string; sourceType?: string }, captureId = randomHex(16), feedbackRoute?: CaptureFeedbackRoute): Promise<CaptureResult> {
+export interface RawCapture {
+  title: string;
+  markdown: string;
+  sourceUrl?: string;
+  sourceType?: string;
+  siteName?: string;
+  author?: string;
+  publishedAt?: number;
+  language?: string;
+}
+
+export async function queueCapture(raw: RawCapture, captureId = randomHex(16), feedbackRoute?: CaptureFeedbackRoute): Promise<CaptureResult> {
   if (!raw || typeof raw.title !== "string" || typeof raw.markdown !== "string" || !raw.markdown.trim() ||
-      raw.markdown.length > 20 * 1024 * 1024 || raw.title.length > 500 ||
-      (raw.sourceUrl !== undefined && (typeof raw.sourceUrl !== "string" || raw.sourceUrl.length > 2000)) ||
+      raw.markdown.length > MAX_EXPANDED_BYTES || (raw.sourceUrl !== undefined && typeof raw.sourceUrl !== "string") ||
       !STRICT_CAPTURE_ID.test(captureId)) throw new Error("Invalid capture or content too large.");
   return captureOperations.run(async () => {
     const existing = await existingCapture(captureId);
@@ -306,7 +318,7 @@ export async function queueCapture(raw: { title: string; markdown: string; sourc
   });
 }
 
-async function queueCaptureInternal(raw: { title: string; markdown: string; sourceUrl?: string; sourceType?: string }, captureId: string, feedbackRoute?: CaptureFeedbackRoute): Promise<CaptureResult> {
+async function queueCaptureInternal(raw: RawCapture, captureId: string, feedbackRoute?: CaptureFeedbackRoute): Promise<CaptureResult> {
   const { seckey, pubkey } = await getDeviceKey();
   const canonical = canonicalize(raw.markdown);
   const canonicalBytes = new TextEncoder().encode(canonical);
@@ -321,11 +333,10 @@ async function queueCaptureInternal(raw: { title: string; markdown: string; sour
   const relays = paired?.relays ?? [...DEFAULT_RELAYS];
   const now = Math.floor(Date.now() / 1000);
   const expiresAt = now + 7 * 86400;
-  // Adaptive chunk target: size real frames later; start 24 KiB of gzip.
-  const SLICE = 24 * 1024;
+  const details = articleDetails(raw, now);
   const chunks: string[] = [];
-  for (let i = 0; i < gz.length; i += SLICE) chunks.push(b64(gz.subarray(i, i + SLICE)));
-  checkLimits({ compressedBytes: gz.length, expandedBytes: canonicalBytes.length, titleLen: raw.title.length, urlLen: (raw.sourceUrl ?? "").length, chunkCount: chunks.length });
+  for (let i = 0; i < gz.length; i += CHUNK_BYTES) chunks.push(b64(gz.subarray(i, i + CHUNK_BYTES)));
+  checkLimits({ compressedBytes: gz.length, expandedBytes: canonicalBytes.length, titleLen: details.title.length, urlLen: details.sourceUrl?.length ?? 0, chunkCount: chunks.length });
   const transferId = randomHex(16);
   const compressedSha256 = await sha256HexBytes(gz);
   const allowedSourceTypes = new Set(["web", "chatgpt", "claude", "gemini", "perplexity", "notebook", "grok", "substack", "x", "selection"]);
@@ -333,8 +344,7 @@ async function queueCaptureInternal(raw: { title: string; markdown: string; sour
   const manifest = {
     protocol: READER_PROTOCOL, type: "manifest", transferId, documentId: docId,
     manifestId: "", recipientChannelPubkey: channelPubkey ?? "",
-    title: raw.title.trim().slice(0, 500) || "Untitled", sourceType,
-    sourceUrl: (raw.sourceUrl ?? "").slice(0, 2000), capturedAt: now,
+    ...details, sourceType, capturedAt: now,
     mime: "text/markdown", compression: "gzip", wordCount: wordCount(canonical),
     uncompressedBytes: canonicalBytes.length,
     compressedBytes: gz.length,
@@ -356,7 +366,7 @@ async function queueCaptureInternal(raw: { title: string; markdown: string; sour
   const item: OutboxItem = {
     transferId,
     documentId: docId,
-    title: raw.title,
+    title: details.title,
     manifest,
     relays,
     createdAt: now,
@@ -1073,7 +1083,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           // old transport. A crash between the two leaves duplicates, which
           // Android settles via documentId (duplicate ACK, single library
           // row) — safe duplication is preferred over losing the resend.
-          const result = await queueCapture({ title: item.title, markdown, sourceUrl: String(item.manifest.sourceUrl ?? ""), sourceType: String(item.manifest.sourceType ?? "web") });
+          const about = item.manifest as Partial<Record<"sourceUrl" | "sourceType" | "sourceName" | "author" | "language", string>> & { publishedAt?: number };
+          const result = await queueCapture({
+            title: item.title, markdown, sourceUrl: about.sourceUrl, sourceType: about.sourceType,
+            siteName: about.sourceName, author: about.author, publishedAt: about.publishedAt, language: about.language,
+          });
           await transferOperations.run(id, async () => {
             await settleTransfer(id, "discarded");
           });
@@ -1136,9 +1150,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 async function captureTab(tab: chrome.tabs.Tab): Promise<void> {
+  // The page itself, never an embedded frame that also has the content script:
+  // one click must save one article.
+  const page = { frameId: 0 };
   if (tab.id != null) {
     try {
-      await chrome.tabs.sendMessage(tab.id, { kind: "reader-capture-now" });
+      await chrome.tabs.sendMessage(tab.id, { kind: "reader-capture-now" }, page);
       return;
     } catch { /* fall through to scripting */ }
   }
@@ -1146,13 +1163,11 @@ async function captureTab(tab: chrome.tabs.Tab): Promise<void> {
     try {
       // Installing content.js mounts inline buttons. Preserve the owner's
       // selection before that DOM mutation can expand a select-all range.
-      const [selection] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id }, func: () => window.getSelection()?.toString() ?? "",
-      });
+      const [selection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readSelection });
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
       await chrome.tabs.sendMessage(tab.id, {
-        kind: "reader-capture-now", selectionSnapshot: selection?.result ?? "",
-      });
+        kind: "reader-capture-now", selectionSnapshot: selection?.result ?? { text: "", html: "" },
+      }, page);
     } catch {
       await chrome.action.setBadgeText({ text: "!", tabId: tab.id });
       await chrome.action.setTitle({ title: "Couldn’t save: this page restricts capture. Open a normal web page or select text.", tabId: tab.id });
@@ -1236,19 +1251,32 @@ async function notifyCapture(route: CaptureFeedbackRoute | undefined, state: Cap
   } catch { return false; } // Closed/navigated pages must not affect delivery.
 }
 
-async function prepareSelectionFeedback(tabId: number | undefined, frameId: number, captureId: string): Promise<CaptureFeedbackRoute | undefined> {
-  if (tabId === undefined) return undefined;
+interface SelectionTarget { route?: CaptureFeedbackRoute; markdown?: string }
+
+const sameLetters = (a: string, b: string): boolean => {
+  const letters = (value: string) => value.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
+  return letters(a) === letters(b);
+};
+
+async function prepareSelection(tabId: number | undefined, frameId: number, captureId: string, selected: string): Promise<SelectionTarget> {
+  if (tabId === undefined) return {};
   try {
     // A context-menu invocation grants activeTab but does not load a content
     // script on generic articles. Install its idempotent listener before use.
     const [injected] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: ["content.js"] });
     const route = { tabId, frameId, captureId, documentId: injected?.documentId };
+    // Chrome flattens the menu's own copy of the selection to one line. Ask
+    // the page before the notice can enter the range, and use its answer only
+    // if it is the text that was clicked.
+    const read = await chrome.tabs.sendMessage(tabId, { kind: "reader-read-selection" }, feedbackTarget(route)).catch(() => undefined);
+    const markdown = typeof read?.markdown === "string" && read.markdown.trim() && sameLetters(String(read.text ?? ""), selected)
+      ? read.markdown as string : undefined;
     await chrome.tabs.sendMessage(tabId, { kind: "reader-feedback-begin", captureId }, feedbackTarget(route));
-    return route;
+    return { route, markdown };
   } catch {
     // Cross-origin frames may not be injectable with activeTab. The capture is
     // still the exact selected text; use the visible main page for its notice.
-    return frameId === 0 ? undefined : prepareSelectionFeedback(tabId, 0, captureId);
+    return frameId === 0 ? {} : { route: (await prepareSelection(tabId, 0, captureId, selected)).route };
   }
 }
 
@@ -1258,9 +1286,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!info.selectionText.trim()) return;
   const captureId = randomHex(16);
   await captureBadge(tab?.id, CAPTURE_FEEDBACK_TEXT.saving, "…").catch(() => undefined);
-  const route = await prepareSelectionFeedback(tab?.id, info.frameId ?? 0, captureId);
+  const { route, markdown } = await prepareSelection(tab?.id, info.frameId ?? 0, captureId, info.selectionText);
   try {
-    const result = await queueCapture({ title: "Selection", markdown: escapePlainText(info.selectionText.trim()) + "\n", sourceUrl: info.frameUrl ?? info.pageUrl, sourceType: "selection" }, captureId, route);
+    const result = await queueCapture({
+      title: tab?.title?.trim() || "Selection",
+      markdown: markdown ?? escapePlainText(info.selectionText.trim()) + "\n",
+      sourceUrl: info.frameUrl ?? info.pageUrl, sourceType: "selection",
+    }, captureId, route);
     const state = result.queued ? "unpaired" : "waiting";
     const shown = await notifyCapture(route, state, result.transferId);
     await captureBadge(tab?.id, CAPTURE_FEEDBACK_TEXT[state], shown ? "" : "✓").catch(() => undefined);

@@ -65,6 +65,21 @@ describe("golden vector", () => {
     expect(decodeReaderGzip(encoded)).toHaveLength(MAX_EXPANDED_BYTES);
     expect(() => deterministicGzip(new Uint8Array(MAX_EXPANDED_BYTES + 1))).toThrow(/expanded/);
   });
+  it("agrees with every other runtime on white space, document ids and word counts", async () => {
+    const fixture = JSON.parse(readFileSync(join(process.cwd(), "..", "shared", "test-vectors", "text-v2.json"), "utf8"));
+    for (const v of fixture.vectors) {
+      expect(canonicalize(v.source), v.name).toBe(v.canonicalMarkdown);
+      expect(canonicalize(v.canonicalMarkdown), v.name).toBe(v.canonicalMarkdown);
+      expect(await documentId(v.canonicalMarkdown), v.name).toBe(v.documentId);
+      expect(wordCount(v.canonicalMarkdown), v.name).toBe(v.words);
+    }
+  });
+  it("trims a line with a very long run of spaces in linear time", () => {
+    const line = `${" ".repeat(400_000)}x`;
+    const started = performance.now();
+    expect(canonicalize(line)).toBe(`${line}\n`);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
   it("word count and reading time", () => {
     expect(wordCount(GOLDEN)).toBe(13);
     expect(readingMinutes(13)).toBe(1);

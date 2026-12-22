@@ -1,0 +1,36 @@
+{
+  "about": "Pages of AI and social sites, reduced to the parts that matter. 'keep' and 'drop' are phrases of the captured Markdown.",
+  "pages": [
+    {
+      "file": "chatgpt-math-and-code.html",
+      "url": "https://chatgpt.com/c/1",
+      "keep": [
+        "$E = mc^2$",
+        "$$E = \\\\sqrt{(mc^2)^2 + (pc)^2}$$",
+        "```python\nimport os\nprint(os.getcwd())\n```",
+        "First block.\n\nSecond block.",
+        "##### Rest energy",
+        "**Mass**\n\nHow much there is.",
+        "• weigh it<br>• write it down",
+        "[A relative link](https://chatgpt.com/share/x)"
+      ],
+      "drop": [
+        "earlier answer",
+        "pythonimport",
+        "Copy code"
+      ]
+    },
+    {
+      "file": "x-post-with-quote.html",
+      "url": "https://x.com/anna/status/100",
+      "keep": [
+        "Three things I learned from a slow clock:\n\n1\\. luck is kind\\\n2\\. reports are short\\\n3\\. ",
+        "Read it slowly."
+      ],
+      "drop": [
+        "quoted post must not win",
+        "A reply that is not the post"
+      ]
+    }
+  ]
+}
