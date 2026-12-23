@@ -201,6 +201,22 @@ class PictureOnScreenTest {
     assertEquals("the link itself still opens", 1, taps)
   }
 
+  @Test fun theBeginningStaysTheBeginningWhenItsHeaderComesBack() {
+    show(long, emptyMap()); load(); drawn()
+    view.retainPassageOnLayout()
+    view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height - 300, View.MeasureSpec.EXACTLY))
+    view.layout(0, 0, width, height - 300)
+    assertEquals(0, body.scrollY)
+  }
+
+  @Test fun aTurnedPageLeavesTheSelectionBehind() {
+    show(long, emptyMap()); load(); drawn()
+    android.text.Selection.setSelection(body.text as android.text.Spannable, 0, 9)
+    view.turnPage(true)
+    assertTrue(body.scrollY > 0)
+    assertEquals(body.selectionStart, body.selectionEnd)
+  }
+
   @Test fun closingAPictureLeavesThePageWhereItWas() {
     val words = (1..30).joinToString("\n\n") { "Paragraph number $it of the text." }
     show("$words\n\n![A cat](https://e.org/cat.png)\n\n$words", mapOf("https://e.org/cat.png" to plain(Color.RED, 700, 900)))

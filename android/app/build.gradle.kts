@@ -13,8 +13,8 @@ android {
     applicationId = "com.reader.app"
     minSdk = 26
     targetSdk = 35
-    versionCode = 8
-    versionName = "0.9.0-beta.7"
+    versionCode = 9
+    versionName = "0.9.0-beta.8"
     testInstrumentationRunner = "com.reader.app.QaTestRunner"
   }
   buildTypes {

@@ -11,6 +11,18 @@ function load(rel: string): string {
 }
 
 describe("generic extraction", () => {
+  it("shows a wiki gallery as pictures with one caption each, and no headings without their notes", async () => {
+    const words = "The painter spent whole nights at his desk, looking for the vanishing point, and his wife called him to bed in vain. ".repeat(6);
+    const page = `<html><head><title>Paolo the Painter</title></head><body><article><h1>Paolo the Painter</h1><p>${words}</p>
+      <ul class="gallery"><li class="gallerybox"><div class="thumb"><span typeof="mw:File"><a href="/wiki/File:A.jpg" title="A battle"><img src="/a.jpg" alt="A battle"></a></span></div><div class="gallerytext">A battle, tempera</div></li></ul>
+      <h2>Works</h2><p>${words}</p><h2>Notes and references</h2><h3>Notes</h3><h3>References</h3><h2>Sources</h2><p>${words}</p></article></body></html>`;
+    const dom = new JSDOM(page, { url: "https://wiki.example.org/wiki/Paolo" });
+    const { markdown } = await extractGeneric(dom.window.document, "https://wiki.example.org/wiki/Paolo");
+    expect(markdown).toContain("![A battle](https://wiki.example.org/a.jpg)\n\n*A battle, tempera*");
+    expect(markdown.match(/A battle, tempera/g)).toHaveLength(1);
+    expect(markdown.match(/^#+ .*$/gm)?.slice(1)).toEqual(["## Works", "## Sources"]);
+  });
+
   it("keeps article, drops nav/ads/footer/comments", async () => {
     const dom = new JSDOM(load("generic/article-noise.html"), { url: "https://example.com/a" });
     const doc = await extractGeneric(dom.window.document, "https://example.com/a");

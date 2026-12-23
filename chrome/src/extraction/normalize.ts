@@ -188,6 +188,27 @@ export function keepLineBreaks(root: Element): void {
   }
 }
 
+/** A gallery on a wiki is a list of pictures with a text below each: figures, or the text is taken for two. */
+function openGalleries(root: ParentNode): void {
+  for (const gallery of [...root.querySelectorAll("ul.gallery")]) {
+    const doc = gallery.ownerDocument;
+    const figures = [...gallery.querySelectorAll("li.gallerybox")].flatMap(box => {
+      const image = box.querySelector("img");
+      if (!image) return [];
+      const figure = doc.createElement("figure");
+      figure.append(image);
+      const text = box.querySelector(".gallerytext");
+      if (text?.textContent?.trim()) {
+        const caption = doc.createElement("figcaption");
+        caption.append(...text.childNodes);
+        figure.append(caption);
+      }
+      return [figure];
+    });
+    if (figures.length) gallery.replaceWith(...figures);
+  }
+}
+
 /** A comma alone in italics looks the same without them, and its marks would stand in the text. */
 function dropEmptyEmphasis(root: ParentNode): void {
   for (const el of [...root.querySelectorAll("em, i, strong, b")]) {
@@ -197,6 +218,7 @@ function dropEmptyEmphasis(root: ParentNode): void {
 }
 
 export function normalizeStructure(root: ParentNode, base: string): void {
+  openGalleries(root);
   dropEmptyEmphasis(root);
   replaceMath(root);
   normalizeCode(root);

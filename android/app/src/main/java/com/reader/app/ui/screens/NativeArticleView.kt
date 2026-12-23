@@ -259,6 +259,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     stopFling()
     val layout = body.layout ?: return
     if (body.height <= 0) return
+    // A selection would pull the page back to itself.
+    if (hasSelection()) clearSelection()
     if (forward && (maxScrollY() == 0 || isAtEnd()) || !forward && body.scrollY <= 0) { onBeyond(forward); return }
     // Once it is scrolled, a text view draws no text in its padding: that much less of the text is on screen.
     val target = pageTurnTarget(layout, body.scrollY, body.height - body.totalPaddingTop - body.totalPaddingBottom, forward)
@@ -559,7 +561,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         return true
       }
       override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-        if (pen) { menu.clear(); return true }
+        // Once highlighted, the handles still move its ends, but the menu no longer covers the text.
+        if (pen || selectionCommitted) { menu.clear(); return true }
         return false
       }
       override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
@@ -574,6 +577,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         sessionRange = start until end
         selectionCommitted = true
         emitSelection()
+        mode.invalidate()
         return true
       }
       override fun onDestroyActionMode(mode: ActionMode) {
@@ -670,6 +674,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         val layout = body.layout
         val value = projection
         if (pinEnd) body.scrollTo(0, maxScrollY())
+        // The header that comes back at the beginning must not push it away again.
+        else if (anchor != null && pendingViewportAtTop) body.scrollTo(0, 0)
         else if (anchor != null && layout != null && value != null) {
           val offset = value.offset(anchor.blockId, anchor.charOffset).coerceIn(0, body.length())
           body.scrollTo(0, (layout.inLine(offset, pendingViewportWithin) + body.paddingTop - newHeight / 3).coerceIn(0, maxScrollY()))
@@ -682,6 +688,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   private var pendingViewportAnchor: SemanticCursor? = null
   private var pendingViewportAtEnd = false
   private var pendingViewportWithin = 0f
+  private var pendingViewportAtTop = false
   private fun clearIdleTextCursor() {
     // TextView otherwise brings its initial collapsed cursor (offset zero)
     // into view after a resize, overriding our semantic reading position.
@@ -697,6 +704,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   }
   fun retainPassageOnLayout(pinEnd: Boolean = false) {
     pendingViewportAnchor = currentCursor(); pendingViewportAtEnd = pinEnd; pendingViewportWithin = withinLine()
+    pendingViewportAtTop = body.scrollY <= 8
     clearIdleTextCursor()
   }
   private var displayGeneration = 0L

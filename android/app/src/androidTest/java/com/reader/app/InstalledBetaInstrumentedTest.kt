@@ -14,8 +14,8 @@ class InstalledBetaInstrumentedTest {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     org.junit.Assume.assumeTrue(context.packageName == "com.reader.app")
     val info = context.packageManager.getPackageInfo(context.packageName, 0)
-    assertEquals("0.9.0-beta.7", info.versionName)
-    assertEquals(8, info.versionCode)
+    assertEquals("0.9.0-beta.8", info.versionName)
+    assertEquals(9, info.versionCode)
     val db = ReaderDb.get(context).openHelper.readableDatabase
     db.query("PRAGMA integrity_check").use {
       assertTrue(it.moveToFirst()); assertEquals("ok", it.getString(0))

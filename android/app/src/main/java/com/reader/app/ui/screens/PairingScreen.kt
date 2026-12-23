@@ -175,6 +175,11 @@ fun PairingScreen(
           value = manual, onValueChange = { manual = it },
           label = { Text("Or paste pairing code", fontFamily = ReaderFonts.Ui) },
           modifier = Modifier.fillMaxWidth(),
+          // A code is not words: the keyboard must not correct it, and "Review" must stay on the screen.
+          maxLines = 4,
+          keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None, autoCorrect = false,
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
         )
         Spacer(Modifier.height(8.dp))
         Row {

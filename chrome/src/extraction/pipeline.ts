@@ -261,6 +261,15 @@ function publishedSeconds(value: string): number | undefined {
   return Math.floor(time / 1000);
 }
 
+/** The notes themselves were moved to the end of the text; their headings stayed behind, with nothing below. */
+function dropEmptyNotes(markdown: string): string {
+  const heading = /^(#{1,6}) (?:notes|references|citations|footnotes|notes and references|references and notes|einzelnachweise|anmerkungen|r[eé]f[eé]rences|notes et r[eé]f[eé]rences|referencias|note)[ \t]*\n+(?=(#{1,6}) |$(?![\s\S]))/gim;
+  for (let round = 0; round < 3; round++) {
+    markdown = markdown.replace(heading, (all, own: string, next?: string) => next && next.length > own.length ? all : "");
+  }
+  return markdown;
+}
+
 /** What only the live page knows about its pictures. Must run while [clean] still is an exact copy. */
 function readShownPictures(live: Document, clean: Document): void {
   const both = (selector: string): [Element, Element | undefined][] => {
@@ -352,6 +361,7 @@ export async function extractGeneric(doc: Document, url: string): Promise<Captur
   };
   const heading = comparable(title);
   const body = best.split("\n").filter(line => !(line.startsWith("#") && comparable(line) === heading)).join("\n").trim();
+  best = dropEmptyNotes(best);
   const confident = bestScore >= 1 && body.split(/\s+/).length >= 30;
   return {
     title,
