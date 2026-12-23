@@ -34,11 +34,21 @@ android {
   }
   kotlinOptions { jvmTarget = "17" }
   buildFeatures { compose = true }
-  testOptions { unitTests.isReturnDefaultValues = true }
+  testOptions {
+    unitTests.isReturnDefaultValues = true
+    unitTests.isIncludeAndroidResources = true
+  }
   sourceSets {
     getByName("test").resources.srcDir("../../shared/test-vectors")
+    getByName("test").resources.srcDir("../../shared/fixtures")
     getByName("androidTest").assets.srcDir("../../shared/test-vectors")
     getByName("androidTest").assets.srcDir("schemas")
+    // Database tests that need Android but no phone: Robolectric runs them with the unit tests,
+    // and the same files run on a device.
+    getByName("test").kotlin.srcDir("src/sharedTest/java")
+    getByName("androidTest").kotlin.srcDir("src/sharedTest/java")
+    // Room's schemas as assets for the migration tests under Robolectric; never in a release.
+    getByName("debug").assets.srcDir("schemas")
   }
   packaging {
     jniLibs { useLegacyPackaging = false }
@@ -108,6 +118,9 @@ dependencies {
   testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
   testImplementation("androidx.room:room-testing:2.6.1")
   testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+  testImplementation("org.robolectric:robolectric:4.14.1")
+  testImplementation("androidx.test.ext:junit:1.2.1")
+  testImplementation("androidx.test:core-ktx:1.6.1")
   androidTestImplementation("androidx.test.ext:junit:1.2.1")
   androidTestImplementation("androidx.test:core-ktx:1.6.1")
   androidTestImplementation("androidx.test:runner:1.6.1")

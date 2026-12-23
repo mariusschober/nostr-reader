@@ -62,7 +62,7 @@ class CaptureWorker(
           id = active.requestId,
           generation = generation,
           resolvedUrl = page.finalUrl,
-          title = runCatching { page.htmlBytes.inputStream().use { ArticleExtractor.extractTitle(org.jsoup.Jsoup.parse(it, page.charset, page.finalUrl), page.finalUrl) } }.getOrNull(),
+          title = e.title,
           reason = e.message?.substringAfter(": ") ?: "No confident article text was found",
           errorCode = e.errorCode,
         )

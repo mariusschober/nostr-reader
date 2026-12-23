@@ -21,6 +21,10 @@ open class ReaderApp : Application() {
   }
   override fun onCreate() {
     super.onCreate()
+    startWork()
+  }
+
+  protected open fun startWork() {
     reading // recover journaled selections before a reading session is opened
     SyncWorker.schedule(this)
     // Offline URL captures survive restart: re-enqueue durable active work.

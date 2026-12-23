@@ -51,7 +51,7 @@ import {
   type PairingLifecycleState,
 } from "../protocol/pairing-session.js";
 import {
-  deliveryCeilingReason,
+  deliveryCeilingReason, deliveryErrorText,
   summarizeDeliveryStates,
 } from "../protocol/delivery-state.js";
 import { KeyedSerialExecutor, SerialExecutor } from "../protocol/serial-executor.js";
@@ -1041,7 +1041,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         pending: delivery.queued + delivery.relayAccepted + delivery.awaitingDevice,
         delivery,
         recent: [
-          ...items.map(item => ({ transferId: item.transferId, title: item.title, sourceUrl: item.manifest.sourceUrl, state: item.status, time: item.createdAt, error: item.lastError })),
+          ...items.map(item => ({ transferId: item.transferId, title: item.title, sourceUrl: item.manifest.sourceUrl, state: item.status, time: item.createdAt, error: deliveryErrorText(item.lastError) })),
           ...receipts.map(item => ({ transferId: item.transferId, title: item.title ?? "Delivered capture", state: "delivered", time: item.deliveredAt })),
         ].sort((a, b) => b.time - a.time).slice(0, 100),
         defaultRelays: [...DEFAULT_RELAYS],
@@ -1060,7 +1060,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         });
         sendResponse({ ok: true });
       } else if (msg.action === "retry") {
-        if (item.status === "failed") throw new Error(item.lastError || "Repair the connection, then use Resend");
+        if (item.status === "failed") throw new Error(deliveryErrorText(item.lastError) || "Repair the connection, then use Resend");
         const paired = await loadPairedChannelState();
         if (!paired) throw new Error("Connect a device first");
         await pollForAcks().catch(() => undefined);

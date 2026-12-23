@@ -6,7 +6,7 @@ import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
 import { escapePlainText, escapeText } from "../protocol/core.js";
 import { focusOnArticle, readPageShape, stripFurniture, type PageShape } from "./furniture.js";
-import { normalizeStructure } from "./normalize.js";
+import { dropInvisible, normalizeStructure } from "./normalize.js";
 import type { SelectionSnapshot } from "./selection.js";
 
 export interface CapturedDocument {
@@ -205,7 +205,7 @@ function sanitizeHtml(html: string): string {
 }
 
 export function mdFromHtml(html: string): string {
-  return turndown.turndown(sanitizeHtml(html))
+  return dropInvisible(turndown.turndown(sanitizeHtml(html)))
     .replace(/[ \t]+$/gm, "")
     // Two breaks in a row were a paragraph on the page.
     .replace(/(?:\\\n[ \t]*){2,}/g, "\n\n")

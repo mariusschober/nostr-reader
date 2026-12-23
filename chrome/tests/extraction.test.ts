@@ -130,3 +130,12 @@ describe("structured response capture", () => {
     expect(adapterFor("not a URL")).toBeNull();
   });
 });
+
+it("raises numbers and drops characters nobody can see", async () => {
+  const { raiseNumbers, dropInvisible } = await import("../src/extraction/normalize.js");
+  const box = document.createElement("div");
+  box.innerHTML = "x<sup>2</sup> H<sub>2</sub>O 4<sup>th</sup> <a href='#1'>note</a><sup><a href='#2'>12</a></sup> <code>a<sup>2</sup></code>";
+  raiseNumbers(box);
+  expect(box.textContent).toBe("x² H₂O 4th note¹² a2");
+  expect(dropInvisible("Donau\u00addampf\ufeff\u0007\tx\n")).toBe("Donaudampf\tx\n");
+});

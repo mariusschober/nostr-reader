@@ -25,8 +25,12 @@ object HtmlMarkdown {
   fun convert(root: Element): String {
     root.select(DROPPED).remove()
     HtmlStructure.normalize(root)
-    return Writer(root).blocks(root).joinToString("\n\n") + "\n"
+    return dropInvisible(Writer(root).blocks(root).joinToString("\n\n")) + "\n"
   }
+
+  /** Soft hyphens, byte order marks and control characters are never text; they split words when searched or spoken. */
+  private fun dropInvisible(text: String): String =
+    text.filterNot { it == '\u00ad' || it == '\ufeff' || (it.isISOControl() && it != '\n' && it != '\t') }
 
   private const val DROPPED = "script,style,noscript,template,iframe,object,embed,nav,svg,canvas,video,audio,map," +
     "button,select,textarea,input,progress,meter,dialog"

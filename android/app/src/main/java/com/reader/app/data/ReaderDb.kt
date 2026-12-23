@@ -228,6 +228,10 @@ abstract class DocumentDao {
   @Query("UPDATE documents SET list = :list, updatedAt = :now WHERE documentId = :id")
   abstract suspend fun setList(id: String, list: String, now: Long)
 
+  /** Back on top of the Inbox, unless something happened to the article after [savedAt]. */
+  @Query("UPDATE documents SET list = 'inbox', createdAt = :now, updatedAt = :now WHERE documentId = :id AND list != 'inbox' AND updatedAt <= :savedAt")
+  abstract suspend fun returnToInbox(id: String, savedAt: Long, now: Long): Int
+
   @Query("DELETE FROM documents WHERE documentId = :id AND list = 'archived'")
   abstract suspend fun deleteArchivedById(id: String): Int
 

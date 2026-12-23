@@ -99,27 +99,15 @@ class WikipediaExtractorTest {
       appendixHeadings = listOf("Siehe_auch" to "Siehe auch", "Weblinks" to "Weblinks", "Einzelnachweise" to "Einzelnachweise"),
     )
     val out = ArticleExtractor.extract(page, "https://de.wikipedia.org/wiki/Lesen")
-    // En-dash suffix is not an exact H1 prefix match, so the og title stands —
-    // but appendix link farms must still be gone.
+    assertEquals("Lesen", out.title)
     assertFalse(out.markdown.contains("Link farm"))
     assertFalse(out.markdown.contains("Siehe auch"))
     assertFalse(out.markdown.contains("Einzelnachweise"))
     assertTrue(out.markdown.contains("taking in meaning"))
   }
 
-  @Test fun scorerPrefersProseOverNavbox() {
+  @Test fun appendixFallbackWithoutSectionWrapper() {
     val html = (
-      "<html><body><div id=\"prose\">" + "<p>Real argument sentence with commas, clauses, and conclusions. ".repeat(12) + "</p></div>" +
-        "<div id=\"nav\"><table class=\"navbox\"><tr><td><a href=\"https://example.com/a\">Alpha</a> <a href=\"https://example.com/b\">Beta</a> <a href=\"https://example.com/c\">Gamma</a></td></tr></table></div>" +
-        "</body></html>"
-      ).toByteArray()
-    val doc = org.jsoup.Jsoup.parse(String(html, Charsets.UTF_8))
-    val prose = doc.selectFirst("#prose")!!
-    val nav = doc.selectFirst("#nav")!!
-    assertTrue(ArticleExtractor.scoreCandidate(prose) > ArticleExtractor.scoreCandidate(nav))
-  }
-
-    @Test fun appendixFallbackWithoutSectionWrapper() {    val html = (
       "<html><body><article><h1>T</h1><p>" + "Core words here with substance. ".repeat(16) + "</p>" +
         "<h2>See also</h2><ul><li><a href=\"https://example.com/a\">Elsewhere</a></li></ul>" +
         "<p>Trailing tail.</p></article></body></html>"
@@ -184,25 +172,11 @@ class WikipediaExtractorTest {
    * `[attr*=v i]` flag, which once left a whole selector generation dead.)
    */
   @Test fun everyStripSelectorFamilyRemovesItsMarker() {
-    val markers = mapOf(
-      "cookie" to "M-CookieBanner",
-      "consent" to "M-ConsentWall",
-      "gdpr" to "M-GdprNotice",
-      "advert" to "M-AdvertBox",
-      "newsletter" to "M-NewsletterBox",
-      "signup" to "M-SignupBox",
-      "comment" to "M-CommentThread",
-      "related-article" to "M-RelatedArticle",
-      "recommend" to "M-RecommendBox",
-      "sidebar" to "M-SideBar",
-      "widget" to "M-WidgetBox",
-      "sharing" to "M-SharingRow",
-      "subscri" to "M-SubscriptionsForm",
-      "jetpack" to "M-JetpackBlock",
-    )
-    val chrome = markers.entries.joinToString("") { (family, marker) ->
-      "<div class=\"x-$family-y\">$marker</div>"
-    }
+    // Real class names; every one is pinned in shared/fixtures/furniture/names.json.
+    val names = listOf("cookie-banner", "consent-popup", "gdpr-banner", "advertisement", "newsletter-signup", "signup-form",
+      "comments-area", "related-posts", "sharedaddy", "subscribe-widget", "wp-block-jetpack-subscriptions")
+    val markers = names.associateWith { "Marker of $it" }
+    val chrome = markers.entries.joinToString("") { (name, marker) -> "<div class=\"$name\">$marker</div>" }
     val prose = "<p>" + "Core sentence that must survive every filter. ".repeat(16) + "</p>"
     val html = ("<!doctype html><html><head><title>Vitality</title></head><body>" +
       "<main><article><h1>Vitality</h1>$prose$prose$chrome</article></main></body></html>").toByteArray()

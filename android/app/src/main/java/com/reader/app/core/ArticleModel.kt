@@ -106,7 +106,7 @@ object ArticleParser {
       if (t.isEmpty()) null else ArticleBlock.Footnotes(nextId(node), listOf(t))
     }
     is HtmlBlock -> {
-      val t = node.literal.trim().replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+      val t = InlineHtml.textOfBlock(node.literal)
       if (t.isEmpty()) null else ArticleBlock.Paragraph(nextId(node), listOf(Inline.Text(t)))
     }
     else -> {
@@ -132,6 +132,7 @@ object ArticleParser {
       when (n) {
         is Text -> sb.append(n.literal)
         is Code -> sb.append(n.literal)
+        is HtmlInline -> sb.append(InlineHtml.shown(n.literal))
         else -> {
           var c = n.firstChild
           while (c != null) {
@@ -168,7 +169,7 @@ object ArticleParser {
           val alt = textOf(c).ifBlank { "image" }
           out.add(Inline.Text("[$alt]"))
         }
-        is HtmlInline -> { /* stripped: never execute */ }
+        is HtmlInline -> InlineHtml.shown(c.literal).let { if (it.isNotEmpty()) out.add(Inline.Text(it)) }
         is HardLineBreak -> out.add(Inline.Text("\n"))
         is SoftLineBreak -> out.add(Inline.Text("\n"))
         else -> {
@@ -244,4 +245,37 @@ object ArticleParser {
       is ArticleBlock.Footnotes -> {}
     }
   }
+}
+
+/**
+ * What is left of HTML inside Markdown. Real tags are dropped and never interpreted, `<br>` breaks
+ * the line, and anything else in angle brackets is text the author wrote: "List<String>".
+ */
+internal object InlineHtml {
+  private val tags = """a abbr acronym address applet area article aside audio b base basefont bdi bdo bgsound big blink blockquote body
+    br button canvas caption center cite code col colgroup command data datalist dd del details dfn dialog dir div dl dt em embed
+    fieldset figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe image img input
+    ins isindex kbd keygen label legend li link listing main map mark marquee menu menuitem meta meter nav nobr noframes noscript
+    object ol optgroup option output p param picture plaintext pre progress q rb rp rt rtc ruby s samp script search section select
+    slot small source spacer span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title
+    tr track tt u ul var video wbr xmp math mi mn mo ms mtext mrow mfrac msup msub msubsup msqrt mroot mover munder munderover
+    mtable mtr mtd mstyle semantics annotation path g rect circle line polyline polygon ellipse defs use"""
+    .split(Regex("\\s+")).toHashSet()
+  private val name = Regex("""^</?([A-Za-z][A-Za-z0-9-]*)""")
+  private val piece = Regex("""<!--[\s\S]*?-->|<[^>]+>""")
+  private const val BREAK = '\u000B'
+
+  /** Text shown in place of one piece of inline HTML; empty for real markup. */
+  fun shown(literal: String): String {
+    // Comments, declarations and processing instructions have no name.
+    val tag = name.find(literal)?.groupValues?.get(1) ?: return ""
+    val lower = tag.lowercase()
+    // Tags are written in one case. "Map" and "Object" are types that share a tag's name.
+    val markup = lower in tags && (tag == lower || tag == tag.uppercase())
+    return if (!markup) literal else if (lower == "br") "\n" else ""
+  }
+
+  fun textOfBlock(literal: String): String =
+    piece.replace(literal) { match -> shown(match.value).let { if (it == "\n") "$BREAK" else it.ifEmpty { " " } } }
+      .replace(Regex("[ \\t\\n\\r\\f]+"), " ").replace(Regex(" ?$BREAK ?"), "\n").trim()
 }

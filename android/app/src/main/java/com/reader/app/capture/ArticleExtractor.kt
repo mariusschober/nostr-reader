@@ -1,6 +1,7 @@
 package com.reader.app.capture
 
 import com.reader.app.core.HtmlMarkdown
+import com.reader.app.core.HtmlStructure
 import com.reader.app.core.ReaderCore
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -10,12 +11,11 @@ import org.jsoup.nodes.Element
  * Static article extraction on the existing Jsoup + HtmlMarkdown foundation.
  *
  * Deliberately NOT [com.reader.app.sync.Ingest.importHtml] (which converts the
- * whole page including nav/ads). This picks a main-content candidate with a
- * small Readability-inspired heuristic, strips noise conservatively (never
- * inside <main>/<article> unless clearly noise), converts with the safe
- * text-only [HtmlMarkdown] converter, and rejects empty / login / paywall /
- * interstitial / JS-only pages so they become honestly-labeled link fallbacks
- * instead of fake articles.
+ * whole page including nav/ads). [PageFurniture] first finds where the article
+ * is and then removes what surrounds it, never the other way round. The text is
+ * converted with the safe text-only [HtmlMarkdown] converter, and empty / login /
+ * paywall / interstitial / JS-only pages are rejected so they become
+ * honestly-labeled link fallbacks instead of fake articles.
  *
  * No JavaScript is executed. No subresources are fetched.
  */
@@ -29,42 +29,19 @@ object ArticleExtractor {
   )
 
   /** Thrown when static extraction cannot produce a usable article. */
-  class ExtractionFailed(code: String, message: String) : Exception("$code: $message") {
+  class ExtractionFailed(code: String, message: String, val title: String? = null) : Exception("$code: $message") {
     val errorCode: String = code
   }
 
   // Parser-complexity guards.
   const val MAX_ELEMENTS = 60_000
-  const val MIN_WORDS_FOR_ARTICLE = 30
 
-  // NOTE: Jsoup 1.17.2 parses the CSS4 case-insensitive flag (`[attr*=v i]`)
-  // without error but matches NOTHING (verified against the bundled jar).
-  // All contains-selectors below are therefore plain lowercase: publisher
-  // class/id attributes are lowercase in practice, and every selector here
-  // is covered by a unit test that fails if it ever goes dead.
-  private val noiseSelectors = listOf(
-    "script", "style", "noscript", "template", "iframe", "object", "embed",
-    "nav", "footer",
-    "[hidden]", "[aria-hidden='true']",
-    "[class*=cookie], [id*=cookie]",
-    "[class*=consent], [id*=consent]",
-    "[class*=gdpr]",
-    ".ads", "[class*=advert], [id*=advert]",
-    "[class*=newsletter], [id*=newsletter]",
-    "[class*=signup], [class*=subscribe]",
-    "[class*=comment], [id*=comment]",
-    "[class*=related-article], [class*=recommend]",
-    "[class*=sidebar], [class*=widget]",
-    "[role='banner']", "[role='contentinfo']", "[role='complementary']",
-  )
-
-  private val positiveHint = Regex("""article|content|post|entry|main|story|blog|text|body""", RegexOption.IGNORE_CASE)
-  private val negativeHint = Regex("""nav|sidebar|comment|footer|header|menu|advert|promo|related|recommend|newsletter|signup|subscribe|cookie|consent|widget|share|social|breadcrumb|pagination""", RegexOption.IGNORE_CASE)
+  /** A page that shows this much of its article is not a login wall, whatever else is on it. */
+  private const val WHOLE_ARTICLE_CHARS = 1_200
 
   /**
-   * Encyclopedia/CMS chrome stripped unconditionally — even inside
-   * `<main>`/`<article>`, where the generic [stripNoise] guard would otherwise
-   * keep everything. Every selector below was grounded against the live
+   * Exact names of encyclopedia/CMS chrome, stripped even inside `<main>` and
+   * `<article>`. Words inside a class name are [PageFurniture]'s business. Every selector below was grounded against the live
    * `en.wikipedia.org/wiki/Reading` Parsoid HTML (2026-09-09): the toolbar
    * with Article/Talk tabs, revision dialog, tagline, hatnotes, TOC, edit
    * links, citations, reference lists, navboxes, category footer and print
@@ -77,7 +54,7 @@ object ArticleExtractor {
     // Revision/version dialogs and indicators.
     "#mw-fr-revision-details", "[class*=\"mw-fr-\"]",
     // Tagline, jump links, table of contents.
-    "#siteSub", ".mw-jump-link", ".toc", "#toc", "[href*=\"#toc\"]",
+    "#siteSub", ".mw-jump-link", ".toc", "#toc",
     "nav.vector-toc-landmark", "#mw-panel-toc-list", ".vector-toc",
     // Notices, disambiguation previews, print-only content.
     ".hatnote", ".shortdescription", ".noprint", ".ambox", ".sistersitebox",
@@ -92,13 +69,13 @@ object ArticleExtractor {
     "span.mw-editsection",
     // Inline citation markers and their backlinks (decided: drop from prose;
     // the reference list itself is dropped below, not kept as endnotes).
-    "sup.mw-ref", "sup.reference", "a[href*=\"cite_note\"]", "a[href*=\"cite_ref\"]",
+    "sup.mw-ref", "sup.reference",
     "span.cite-bracket", ".mw-cite-backlink",
     // Reference lists (bibliography tails, not the argument).
     "div.mw-references-wrap", "ol.mw-references", "ol.references",
     // Post footers (tag/category lines) and post-navigation wrappers that
     // are not <nav> elements (those already die in conversion).
-    ".entry-footer", "[class*=post-navigation]",
+    ".entry-footer", ".wp-block-post-navigation-link",
     // Gutenberg post-meta blocks: date, category/tag term lines (the title
     // block itself is never touched).
     ".wp-block-post-date", ".wp-block-post-terms",
@@ -112,11 +89,6 @@ object ArticleExtractor {
     ".entry-meta", ".post-meta", ".entry-header-meta",
     ".tagcloud", ".wp-block-tag-cloud", ".tags-links",
     ".sharedaddy", ".sd-like", ".sd-sharing",
-    // Jetpack/WordPress.com widget blocks (likes, subscriptions, sharing,
-    // related): class names contain neither "share" helpers above nor the
-    // generic newsletter/signup markers ("subscriptions" does not contain
-    // "subscribe"), so match the stems explicitly.
-    "[class*=sharing]", "[class*=subscri]", "[class*=jetpack]",
     ".jp-relatedposts", ".related-posts", "#related-posts",
     ".post-navigation", ".nav-links",
     "#respond", ".comment-respond", "#comments", ".comments-area",
@@ -125,11 +97,12 @@ object ArticleExtractor {
     // Remove these identified widgets before extracting the title and prose.
     ".devsite-banner", ".devsite-article-meta", ".devsite-page-title-meta",
     "devsite-actions", "devsite-toc", "devsite-feedback",
-  )
+  ).joinToString(", ")
+  private const val CITATION_LINKS = "a[href*=cite_note], a[href*=cite_ref]"
 
   /**
    * Appendix sections pruned from the chosen candidate: link dumps and
-   * metadata that follow the article proper. Matched on heading id or text,
+   * metadata that follow the article proper. Matched on heading text,
    * English and German.
    */
   private val appendixHeading = Regex(
@@ -150,26 +123,35 @@ object ArticleExtractor {
     // JS-shell signals must be captured before noise stripping removes scripts.
     val preStripScripts = doc.select("script").size
     val preStripMounts = doc.select("#root, #app, [id*=__next], [ng-app], [data-reactroot]").size
-    stripNoise(doc)
-    stripChrome(doc)
-    detectBlockedPage(doc)
+    // A formula's readable copy is usually hidden, so it is read before hidden elements go.
+    HtmlStructure.replaceMath(doc)
+    val shape = PageFurniture.readShape(doc)
+    PageFurniture.strip(doc, shape)
+    stripChrome(doc, shape)
+    val title = extractTitle(doc, pageUrl, shape)
+    return try {
+      read(doc, shape, title, pageUrl, isShell = preStripScripts >= 2 && preStripMounts >= 1)
+    } catch (e: ExtractionFailed) {
+      throw ExtractionFailed(e.errorCode, e.message.orEmpty().substringAfter(": "), title.takeIf { it != pageUrl })
+    }
+  }
 
-    val title = extractTitle(doc, pageUrl)
+  private fun read(doc: Document, shape: PageFurniture.Shape, title: String, pageUrl: String, isShell: Boolean): ExtractedArticle {
+    val candidate = pickCandidate(doc, shape)
+    detectBlockedPage(doc, shape, candidate)
     val author = extractAuthor(doc)
     val language = doc.selectFirst("html")?.attr("lang")?.trim()?.take(16)?.ifBlank { null }
       ?: doc.selectFirst("meta[property='og:locale']")?.attr("content")?.trim()?.take(16)?.ifBlank { null }
 
-    val candidate = pickCandidate(doc)
-    pruneAppendix(candidate)
+    pruneAppendix(candidate, shape.title)
     pruneNewsletterBlocks(candidate)
-    val markdown = HtmlMarkdown.convert(candidate.html())
+    val markdown = HtmlMarkdown.convert(candidate)
     val canonical = ReaderCore.canonicalize(markdown)
     // Script-aware floor: spaceless CJK/Thai prose counts characters, not
     // whitespace words (a whole Chinese article otherwise reads as ~1 word).
     if (!ReaderCore.hasEnoughText(canonical)) {
       // Distinguish JS-only shells from thin-but-real pages for guidance.
-      val bodyText = doc.body()?.text().orEmpty()
-      if (isLikelyJsOnly(preStripScripts, preStripMounts, bodyText)) {
+      if (isShell && !ReaderCore.hasEnoughText(doc.body().text())) {
         throw ExtractionFailed("js_only", "This page needs JavaScript to show its article; Reader kept the link — open the original or share selected text")
       }
       throw ExtractionFailed("too_short", "No confident article text was found; Reader kept the link instead")
@@ -179,7 +161,8 @@ object ArticleExtractor {
     if (looksLikeLoginWall(canonical) && ReaderCore.effectiveWords(canonical) < 120) {
       throw ExtractionFailed("login_wall", "This page looks like a login or paywall; Reader kept the link instead")
     }
-    val withTitle = if (canonical.contains(title) || title == pageUrl) canonical else "# $title\n\n$canonical"
+    val withTitle = if (title == pageUrl || comparable(canonical.take(1_200)).contains(comparable(title))) canonical
+    else "# ${ReaderCore.escapePlainText(title)}\n\n$canonical"
     val finalCanonical = ReaderCore.canonicalize(withTitle)
     return ExtractedArticle(
       title = title,
@@ -190,81 +173,59 @@ object ArticleExtractor {
     )
   }
 
-  private fun stripNoise(doc: Document) {
-    for (sel in noiseSelectors) {
-      try {
-        for (el in doc.select(sel).toList()) {
-          // Never strip inside the main article element itself unless the
-          // element itself is clearly noise (cookie/ad/newsletter/comment).
-          val insideMain = el.parents().any { it.tagName() == "article" || it.tagName() == "main" }
-          if (insideMain) {
-            val cls = (el.className() + " " + el.id()).lowercase()
-            if (!Regex("""cookie|consent|advert|newsletter|signup|subscri|comment|share""").containsMatchIn(cls) &&
-              el.tagName() !in setOf("script", "style", "noscript", "template", "iframe")
-            ) continue
-          }
-          el.remove()
-        }
-      } catch (_: Exception) { /* next selector */ }
+  private fun stripChrome(doc: Document, shape: PageFurniture.Shape) {
+    fun removeAll(selector: String, which: (Element) -> Boolean = { true }) {
+      for (el in doc.select(selector)) if (which(el) && shape.removable(el, PageFurniture.Kind.LAYER)) el.remove()
     }
-  }
-
-  /** Unconditional chrome removal: no inside-main exemption (see [chromeSelectors]). */
-  private fun stripChrome(doc: Document) {
-    for (sel in chromeSelectors) {
-      try {
-        for (el in doc.select(sel).toList()) el.remove()
-      } catch (_: Exception) { /* next selector */ }
-    }
+    removeAll(chromeSelectors)
+    // "[1]" and "^"; a sentence that links to a note is still a sentence.
+    removeAll(CITATION_LINKS) { it.text().length <= 8 }
   }
 
   /**
    * Remove appendix sections (references, see-also, external links, …) from
    * the chosen candidate. A matching `h2` removes its enclosing `section`
    * when that section lies inside the candidate; otherwise the heading and
-   * everything up to the next `h1`/`h2` is removed.
+   * everything up to the next `h1`/`h2` is removed. A section that holds more
+   * than a third of the reading is the article ("Notes" can be a whole essay).
    */
-  internal fun pruneAppendix(candidate: Element) {
-    for (heading in candidate.select("h1, h2").toList()) {
-      val label = heading.id().replace('_', ' ').trim().ifBlank { heading.text().trim() }
+  internal fun pruneAppendix(candidate: Element, title: Element? = null) {
+    val prose = PageFurniture.measureProse(candidate)
+    val affordable = (prose[candidate] ?: 0) / 3
+    fun drop(parts: List<Element>) {
+      if (parts.sumOf { prose[it] ?: 0 } <= affordable) parts.forEach { it.remove() }
+    }
+    fun isHeading(el: Element) = el.normalName() == "h1" || el.normalName() == "h2" ||
+      (el.normalName() in setOf("div", "header") && el.children().firstOrNull()?.normalName() in setOf("h1", "h2"))
+    for (heading in candidate.select("h1, h2")) {
+      if (heading === title) continue
+      val label = heading.text().trim().trimEnd(':')
       if (!appendixHeading.matches(label) && !appendixHeadingDe.matches(label)) continue
-      var section: Element? = heading
-      while (section != null && section != candidate && section.tagName() != "section") {
-        section = section.parent()
+      val section = heading.parents().takeWhile { it !== candidate }.firstOrNull { it.normalName() == "section" }
+      if (section != null) {
+        if (title == null || title !in section.allElements) drop(listOf(section))
+        continue
       }
-      if (section != null && section != candidate && section != heading) {
-        section.remove()
-      } else {
-        var next = heading.nextElementSibling()
-        heading.remove()
-        while (next != null && next.tagName() != "h1" && next.tagName() != "h2") {
-          val following = next.nextElementSibling()
-          next.remove()
-          next = following
-        }
-      }
+      // Wikipedia puts every heading into a box of its own beside the text.
+      var start = heading
+      while (true) start = start.parent()?.takeIf { it !== candidate && it.childrenSize() == 1 } ?: break
+      drop(listOf(start) + generateSequence(start.nextElementSibling()) { it.nextElementSibling() }.takeWhile { !isHeading(it) })
     }
     // Paragraph-style section labels ("See also" / "Discover More Subjects"
     // as bold lines, not headings) plus immediately following tag lists.
-    for (label in candidate.select("p").toList()) {
+    for (label in candidate.select("p")) {
       val text = label.text().trim()
       val strong = label.selectFirst("strong")?.text()?.trim().orEmpty()
       val key = if (strong.isNotEmpty() && strong.length >= text.length - 2) strong else text
       if (!appendixHeading.matches(key) && !appendixHeadingDe.matches(key) &&
         !key.equals("discover more subjects", ignoreCase = true)
       ) continue
-      var next = label.nextElementSibling()
-      label.remove()
-      while (next != null && next.tagName() in setOf("ul", "ol")) {
-        val following = next.nextElementSibling()
-        next.remove()
-        next = following
-      }
+      drop(listOf(label) + generateSequence(label.nextElementSibling()) { it.nextElementSibling() }.takeWhile { it.normalName() in setOf("ul", "ol") })
     }
     // Micro-chrome paragraphs: read-time lines and lone separator bullets.
     // Never prose: a paragraph whose entire text is "4 min read" or "•".
     val readTime = Regex("""^\d+\s*(min(ute)?s?\s*read|minuten\s*lesezeit)$""", RegexOption.IGNORE_CASE)
-    for (p in candidate.select("p").toList()) {
+    for (p in candidate.select("p")) {
       val text = p.text().trim()
       if (readTime.matches(text) || text in setOf("•", "·", "|")) p.remove()
     }
@@ -341,7 +302,7 @@ object ArticleExtractor {
     }
   }
 
-  private fun detectBlockedPage(doc: Document) {
+  private fun detectBlockedPage(doc: Document, shape: PageFurniture.Shape, candidate: Element) {
     val bodyText = doc.body()?.text().orEmpty()
     val lower = bodyText.lowercase()
     val hasPassword = doc.select("input[type='password']").isNotEmpty()
@@ -368,6 +329,9 @@ object ArticleExtractor {
       "anmelden", "einloggen", "anmeldung",
       "se connecter", "connexion", "iniciar sesión",
     ).any { it in titleText }
+    // A login box beside the comments does not hide an article that is there in full.
+    val chars = PageFurniture.measureProse(candidate)[candidate] ?: 0
+    if (chars >= WHOLE_ARTICLE_CHARS && (!loginTitle || candidate === shape.article)) return
     if (hasPassword && (loginHits >= 1 || loginTitle)) {
       throw ExtractionFailed("login_wall", "This page needs a login; Reader does not bypass access controls")
     }
@@ -379,109 +343,56 @@ object ArticleExtractor {
     }
   }
 
-  private fun isLikelyJsOnly(preStripScripts: Int, preStripMounts: Int, bodyText: String): Boolean {
-    if (ReaderCore.hasEnoughText(bodyText)) return false
-    return preStripScripts >= 2 && preStripMounts >= 1
-  }
-
   private fun looksLikeLoginWall(canonical: String): Boolean {
     val head = canonical.take(800).lowercase()
-    return listOf("sign in", "log in", "subscribe", "paywall", "abo", "anmelden").any { it in head } &&
+    return Regex("""sign in|log in|subscribe|paywall|\babo\b|anmelden""").containsMatchIn(head) &&
       Regex("""captcha|verif""").containsMatchIn(head)
   }
 
-  internal fun extractTitle(doc: Document, pageUrl: String): String {
-    val h1 = doc.selectFirst("main h1, article h1")?.text()?.trim().orEmpty()
-      .ifBlank { doc.selectFirst("h1")?.text()?.trim().orEmpty() }
-    val og = doc.selectFirst("meta[property='og:title']")?.attr("content")?.trim().orEmpty()
-    // Publisher titles routinely append the site name ("Reading - Wikipedia").
-    // When the page's own H1 is a prefix of that (modulo the suffix), the H1
-    // is the article title: preferring it avoids a duplicated
-    // "# Reading - Wikipedia" heading above the body's own "# Reading".
-    if (og.isNotBlank() && h1.isNotBlank()) {
-      val suffix = Regex("""[\s\p{Z}]+[-—–|:][\s\p{Z}]+[^-—–|:]+$""").find(og)?.value.orEmpty()
-      if (suffix.isNotEmpty() && og.removeSuffix(suffix).trim().equals(h1, ignoreCase = true)) {
-        return h1.take(500)
-      }
-      return og.take(500)
+  private fun clean(value: String?): String = value.orEmpty().replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim()
+
+  /** Compare what a reader sees: no Markdown escapes, straight quotes, one dash, one case. */
+  private fun comparable(value: String): String = clean(
+    value.replace(Regex("""\\([\\`*_{}\[\]()#+\-.!|>~<&=])"""), "$1").replace(Regex("[*_`#]"), ""),
+  ).replace(Regex("[\u2018\u2019\u201b]"), "'").replace(Regex("[\u201c\u201d]"), "\"").replace(Regex("[\u2010-\u2015]"), "-").lowercase()
+
+  /** As `chooseTitle` in chrome/src/extraction/pipeline.ts. */
+  private fun extractTitle(doc: Document, pageUrl: String, shape: PageFurniture.Shape): String {
+    val heading = clean(shape.title?.text())
+    val declared = clean(doc.selectFirst("meta[property=og:title]")?.attr("content"))
+    // "Reading - Wikipedia" above a page headed "Reading": the heading is the title.
+    if (heading.length >= 4 && declared.startsWith(heading, ignoreCase = true)) {
+      val rest = declared.substring(heading.length)
+      if (rest.isEmpty() || Regex("""^\s+[-\u2013\u2014|:\u00b7]\s+\S.*""").matches(rest)) return heading.take(500)
     }
-    if (og.isNotBlank()) return og.take(500)
-    if (h1.isNotBlank()) return h1.take(500)
-    val docTitle = doc.title()?.trim().orEmpty()
-    if (docTitle.isNotBlank()) return docTitle.take(500)
-    return pageUrl.take(500)
+    return declared.ifEmpty { heading }.ifEmpty { clean(doc.title()) }.ifEmpty { pageUrl }.take(500)
   }
 
-  internal fun extractAuthor(doc: Document): String? {
-    val meta = doc.selectFirst("meta[name='author']")?.attr("content")?.trim()
-      ?: doc.selectFirst("meta[property='article:author']")?.attr("content")?.trim()
-      ?: doc.selectFirst("[rel='author']")?.text()?.trim()
-    return meta?.take(300)?.ifBlank { null }
-  }
+  internal fun extractAuthor(doc: Document): String? = sequenceOf(
+    doc.selectFirst("meta[name=author]")?.attr("content"),
+    doc.selectFirst("meta[property=article:author]")?.attr("content"),
+    doc.selectFirst("[rel=author]")?.text(),
+  ).map(::clean).firstOrNull { it.isNotEmpty() && !it.startsWith("http://", true) && !it.startsWith("https://", true) }?.take(300)
 
-  internal fun pickCandidate(doc: Document): Element {
-    // Prefer explicit semantic containers with real paragraph text.
-    val article = doc.selectFirst("article")
-    if (article != null && paragraphWords(article) >= MIN_WORDS_FOR_ARTICLE) return article
-    val main = doc.selectFirst("main")
-    if (main != null && paragraphWords(main) >= MIN_WORDS_FOR_ARTICLE) return main
-    // Score block containers by paragraph text minus link-heavy penalty.
-    var best: Element? = null
-    var bestScore = Double.MIN_VALUE
-    val candidates = doc.select("article, main, div, section").toList().take(500)
-    for (el in candidates) {
-      val score = scoreCandidate(el)
-      if (score > bestScore) {
-        bestScore = score
-        best = el
-      }
-    }
-    if (best != null && bestScore > 0) return best
-    return doc.body() ?: doc
-  }
+  private const val CONTAINERS = "main, [role=main], .entry-content, .post-content, .article-body, " +
+    "[itemprop~=\\barticleBody\\b], .mw-parser-output, .post-body, .markdown-body"
+  private val readingBlocks = setOf("p", "ul", "ol", "dl", "table", "blockquote", "pre")
 
-  private fun paragraphWords(el: Element): Int {
-    val text = el.select("p").joinToString(" ") { it.text() }
-    return ReaderCore.effectiveWords(text)
-  }
-
-  internal fun scoreCandidate(el: Element): Double {
-    var score = 0.0
-    val cls = (el.className() + " " + el.id()).lowercase()
-    if (positiveHint.containsMatchIn(cls)) score += 25
-    if (negativeHint.containsMatchIn(cls)) score -= 50
-    // Link density is computed for every block type, not just paragraphs:
-    // appendix link-farms (See also / External links lists), navboxes and
-    // reference lists are link-dense <ul>/<ol>/<table> element and previously
-    // earned a flat bonus instead of a penalty.
-    score -= linkDensity(el) * 18.0
-    val paragraphs = el.select("> p, p")
-    for (p in paragraphs.take(50)) {
-      val text = p.text()
-      // Script-aware: spaceless CJK/Thai paragraphs carry meaning per
-      // character, not per whitespace token.
-      val effective = ReaderCore.effectiveWords(text)
-      if (effective < 8) continue
-      score += 1.0 + effective / 40.0
-      score -= linkDensity(p) * 12.0
-      // Comma/period bonus: real sentences (Latin and CJK punctuation).
-      if (',' in text || '.' in text || '，' in text || '。' in text) score += 1.0
+  /** The element to read, chosen by how much of the page's prose it holds. */
+  internal fun pickCandidate(doc: Document, shape: PageFurniture.Shape): Element {
+    val body = doc.body()
+    val prose = PageFurniture.measureProse(body)
+    val total = prose[body] ?: 0
+    fun chars(el: Element) = prose[el] ?: 0
+    shape.article?.let { if (it.ownerDocument() != null && chars(it) > 0 && chars(it) >= total * 0.25) return it }
+    doc.select(CONTAINERS).filter { chars(it) >= maxOf(150.0, total * 0.5) }.minByOrNull(::chars)?.let { return it }
+    var best: Element = body
+    while (true) {
+      val child = best.children().maxByOrNull(::chars) ?: break
+      if (chars(child) == 0 || chars(child) < chars(best) * 0.7 || child.normalName() in readingBlocks) break
+      best = child
     }
-    // Structure signals: prose containers earn credit; tables and lists only
-    // when they look like data (several rows/items, low link density).
-    // Previously every table/list earned a flat bonus, which actively
-    // promoted navboxes and See-also link dumps into the article.
-    score += el.select("h1, h2, h3").size * 2.0
-    score += el.select("pre, blockquote").size * 2.0
-    for (table in el.select("table").take(20)) {
-      if (isDataTable(table)) score += 2.0 else score -= 4.0
-    }
-    for (list in el.select("ul, ol").take(20)) {
-      val items = list.select("> li").size
-      val density = linkDensity(list)
-      if (items >= 2 && density < 0.5) score += 1.5 else score -= 3.0
-    }
-    return score
+    return best
   }
 
   /** Share of visible characters that live inside links (0..1). */
@@ -490,14 +401,5 @@ object ArticleExtractor {
     if (text.isEmpty()) return 0.0
     val linkChars = el.select("a").sumOf { it.text().length }
     return (linkChars.toDouble() / text.length).coerceIn(0.0, 1.0)
-  }
-
-  /** A real data table: multiple rows/columns with mostly non-link cells. */
-  private fun isDataTable(table: Element): Boolean {
-    val rows = table.select("tr")
-    if (rows.size < 2) return false
-    val columns = rows.maxOfOrNull { it.select("th, td").size } ?: 0
-    if (columns < 2) return false
-    return linkDensity(table) < 0.4
   }
 }

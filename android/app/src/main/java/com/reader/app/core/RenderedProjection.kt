@@ -103,7 +103,8 @@ object RenderedText {
                   cells += row.mapIndexed { column, cell ->
                     if (column > 0) text.append("  │  ")
                     val cellStart = text.length
-                    text.append(cell)
+                    // Columns stand side by side, so one row stays one line.
+                    text.append(if ('\n' in cell) cell.trim().replace("\n• ", "  • ").replace("\n", " · ") else cell)
                     TableCell(cellStart, text.length)
                   }
                   if (rowIndex == 0) styles += ProjectedStyle(rowStart, text.length, TextStyle.BOLD)

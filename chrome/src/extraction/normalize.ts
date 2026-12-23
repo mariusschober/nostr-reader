@@ -84,6 +84,29 @@ export function normalizeCode(root: ParentNode): void {
   }
 }
 
+const RAISED: Record<string, string> = { 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹",
+  "+": "⁺", "-": "⁻", "−": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", n: "ⁿ" };
+const LOWERED: Record<string, string> = { 0: "₀", 1: "₁", 2: "₂", 3: "₃", 4: "₄", 5: "₅", 6: "₆", 7: "₇", 8: "₈", 9: "₉",
+  "+": "₊", "-": "₋", "−": "₋", "=": "₌", "(": "₍", ")": "₎" };
+
+/** "x2" for x² and "H2O" for H₂O change the meaning; other raised text stays as it is. */
+export function raiseNumbers(root: ParentNode): void {
+  for (const el of [...root.querySelectorAll("sup, sub")]) {
+    if (el.closest("pre, code")) continue;
+    const signs = el.tagName.toLowerCase() === "sup" ? RAISED : LOWERED;
+    const links = el.querySelectorAll("a");
+    const target = links.length === 1 ? links[0]! : el;
+    const text = target.textContent?.trim() ?? "";
+    if (!text || text.length > 6 || text !== el.textContent?.trim() || [...text].some(sign => !(sign in signs))) continue;
+    target.textContent = [...text].map(sign => signs[sign]).join("");
+  }
+}
+
+/** Soft hyphens, byte order marks and control characters are never text; they split words when searched or spoken. */
+export function dropInvisible(text: string): string {
+  return text.replace(/[\u00ad\ufeff\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+}
+
 function absolute(value: string | null, base: string): string | null {
   if (!value) return null;
   try { return new URL(value, base).href; } catch { return null; }
@@ -130,5 +153,6 @@ export function keepLineBreaks(root: Element): void {
 export function normalizeStructure(root: ParentNode, base: string): void {
   replaceMath(root);
   normalizeCode(root);
+  raiseNumbers(root);
   resolveReferences(root, base);
 }

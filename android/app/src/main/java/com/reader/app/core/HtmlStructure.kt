@@ -43,7 +43,7 @@ internal object HtmlStructure {
    * A formula is drawn as hundreds of positioned spans next to a hidden copy, and all of it came
    * through as text. Keep the author's own TeX instead.
    */
-  private fun replaceMath(root: Element) {
+  fun replaceMath(root: Element) {
     for (element in root.select(FORMULAS)) {
       if (element === root || !element.isInside(root)) continue // an outer formula already replaced it
       val tex = texOf(element)

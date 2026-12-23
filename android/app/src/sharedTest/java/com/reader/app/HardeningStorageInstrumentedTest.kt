@@ -21,7 +21,7 @@ import java.util.zip.ZipInputStream
 class HardeningStorageInstrumentedTest {
   @Test fun encryptedBackupRestoresFinishedArticleAndExportsItsLabeledHighlight() = runBlocking {
     val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-    check(context.packageName == "com.reader.app.qa") { "backup fixtures must run in the QA package" }
+    check(context.packageName == "com.reader.app.qa" || android.os.Build.FINGERPRINT == "robolectric") { "backup fixtures must run in the QA package" }
     val source = Room.inMemoryDatabaseBuilder(context, ReaderDb::class.java).build()
     val restored = Room.inMemoryDatabaseBuilder(context, ReaderDb::class.java).build()
     val passphrase = "synthetic backup fixture".toCharArray()
@@ -73,7 +73,7 @@ class HardeningStorageInstrumentedTest {
 
   @Test fun portableSnapshotIncludesProvenanceAndOrphanQuotesAndVerifiesEveryComponent() = runBlocking {
     val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-    check(context.packageName == "com.reader.app.qa") { "destructive fixtures must run in the QA package" }
+    check(context.packageName == "com.reader.app.qa" || android.os.Build.FINGERPRINT == "robolectric") { "destructive fixtures must run in the QA package" }
     val db = Room.inMemoryDatabaseBuilder(context, ReaderDb::class.java).build()
     val directory = File(context.cacheDir, "hardening-export-test").apply { mkdirs() }
     try {

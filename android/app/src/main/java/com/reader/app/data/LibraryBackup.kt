@@ -247,8 +247,11 @@ object LibraryBackup {
     db.withTransaction {
       val verifiedDocIds = mutableMapOf<String, String>()
       for (doc in payload.documents) {
-        val canonical = ReaderCore.canonicalize(doc.canonicalMarkdown)
-        val verifiedId = ReaderCore.documentId(canonical)
+        // The id is the hash of the text. Text that already matches is restored untouched: cleaning
+        // it again could change it, and with it the id that highlights and labels point to.
+        val intact = ReaderCore.documentId(doc.canonicalMarkdown) == doc.documentId
+        val canonical = if (intact) doc.canonicalMarkdown else ReaderCore.canonicalize(doc.canonicalMarkdown)
+        val verifiedId = if (intact) doc.documentId else ReaderCore.documentId(canonical)
         verifiedDocIds[doc.documentId] = verifiedId
         if (db.documents().exists(verifiedId)) {
           docsSkipped++
@@ -281,7 +284,8 @@ object LibraryBackup {
         )
         docsRestored++
       }
-      for (quote in payload.highlights) {
+      for (saved in payload.highlights) {
+        val quote = verifiedDocIds[saved.documentId]?.let { saved.copy(documentId = it) } ?: saved
         if (db.highlights().byId(quote.id) != null ||
           db.highlights().byRange(quote.documentId, quote.projectionVersion, quote.startBlockId, quote.startOffset, quote.endBlockId, quote.endOffset) != null
         ) {
