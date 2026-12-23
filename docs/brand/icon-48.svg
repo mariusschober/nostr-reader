@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 1024 1024" role="img">
+  <title>Nostr Reader</title>
+  <desc>The icon drawn for 48 pixels: a wider book, a larger keyhole and no line in the fold.</desc>
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#362B5C"/>
+      <stop offset="1" stop-color="#0F0A1F"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="350" x2="0" y2="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFC46B"/>
+      <stop offset="0.55" stop-color="#FF7A59"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#ground)"/>
+  <path id="keyhole-light" fill="url(#light)" d="M512 338C559.82 337.98 602.18 368.86 616.79 414.4C631.4 459.94 614.91 509.7 576 537.5L604 694H420L448 537.5C409.09 509.7 392.6 459.94 407.21 414.4C421.82 368.86 464.18 337.98 512 338Z"/>
+  <path id="book" fill="#F7F0E3" d="M824 166Q840 167.5 840 184V762Q840 771.88 835.18 775.73Q831.22 778.9 824 778C676 746 556 780 512 880C468 780 348 746 200 778Q192.78 778.9 188.82 775.73Q184 771.88 184 762V184Q184 167.5 200 166C348 134 468 168 512 268C556 168 676 134 824 166ZM606.25 420.95C594.18 378.92 555.73 349.98 512 350C468.27 349.98 429.82 378.92 417.75 420.95C405.68 462.98 422.92 507.92 460 531.1L432 682H592L564 531.1C601.08 507.92 618.32 462.98 606.25 420.95Z"/>
+</svg>

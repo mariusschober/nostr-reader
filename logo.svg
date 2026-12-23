@@ -1,19 +1,18 @@
-<?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1247" height="1261" viewBox="0 0 1247 1261" fill="none">
-  <title>Nostr Reader bookmark logo</title>
-  <desc>Vector reconstruction of the generated bookmark reader icon, with transparent background.</desc>
-
-  <!-- Bookmark -->
-  <path d="M269 132H975V1119L622 876L269 1119V132Z" fill="#015A97"/>
-
-  <!-- Escaping/highlighted line -->
-  <path d="M873 255L902 314L638 454L612 392L873 255Z" fill="#FAC327"/>
-
-  <!-- First text line -->
-  <path d="M361 412H574L600 473H361V412Z" fill="#FDF8EB"/>
-
-  <!-- Remaining text lines -->
-  <rect x="361" y="519" width="522" height="59" fill="#FDF8EB"/>
-  <rect x="361" y="624" width="522" height="59" fill="#FDF8EB"/>
-  <rect x="361" y="729" width="522" height="59" fill="#FDF8EB"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img">
+  <title>Nostr Reader</title>
+  <desc>An open book whose fold ends in a pen point, with the keyhole of the Nostr Writer icon. Same 1024 grid, same keyhole, same colours as that icon.</desc>
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#362B5C"/>
+      <stop offset="1" stop-color="#0F0A1F"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="350" x2="0" y2="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFC46B"/>
+      <stop offset="0.55" stop-color="#FF7A59"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#ground)"/>
+  <path id="keyhole-light" fill="url(#light)" d="M512 330C556.59 329.55 596.5 357.59 611.22 399.69C625.93 441.78 612.16 488.57 577 516L598 684H526V810L512 844L498 810V684H426L447 516C411.84 488.57 398.07 441.78 412.78 399.69C427.5 357.59 467.41 329.55 512 330Z"/>
+  <path id="book" fill="#F7F0E3" d="M800 184Q812 185.5 812 198V762Q812 769.84 808.24 772.66Q805.28 774.88 800 774C662 740 552 772 512 870C472 772 362 740 224 774Q218.72 774.88 215.76 772.66Q212 769.84 212 762V198Q212 185.5 224 184C362 150 472 182 512 280C552 182 662 150 800 184ZM592.78 410.58C582.35 374.65 549.41 349.95 512 350C474.59 349.95 441.65 374.65 431.22 410.58C420.79 446.51 435.38 485.01 467 505L446 652Q444.99 658.07 447.56 661.07Q450.07 664 456 664H506V814L512 836L518 814V664H568Q573.93 664 576.44 661.07Q579.01 658.07 578 652L557 505C588.62 485.01 603.21 446.51 592.78 410.58Z"/>
 </svg>
