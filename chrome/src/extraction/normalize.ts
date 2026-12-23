@@ -188,7 +188,16 @@ export function keepLineBreaks(root: Element): void {
   }
 }
 
+/** A comma alone in italics looks the same without them, and its marks would stand in the text. */
+function dropEmptyEmphasis(root: ParentNode): void {
+  for (const el of [...root.querySelectorAll("em, i, strong, b")]) {
+    const text = el.textContent ?? "";
+    if (text && !/[\p{L}\p{N}]/u.test(text) && !el.querySelector("img, svg") && !el.closest("pre, code")) el.replaceWith(...el.childNodes);
+  }
+}
+
 export function normalizeStructure(root: ParentNode, base: string): void {
+  dropEmptyEmphasis(root);
   replaceMath(root);
   normalizeCode(root);
   raiseNumbers(root);

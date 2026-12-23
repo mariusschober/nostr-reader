@@ -261,6 +261,32 @@ function publishedSeconds(value: string): number | undefined {
   return Math.floor(time / 1000);
 }
 
+/** What only the live page knows about its pictures. Must run while [clean] still is an exact copy. */
+function readShownPictures(live: Document, clean: Document): void {
+  const both = (selector: string): [Element, Element | undefined][] => {
+    const copies = clean.querySelectorAll(selector);
+    return [...live.querySelectorAll(selector)].map((el, index) => [el, copies[index]]);
+  };
+  for (const [figure, copy] of both("aside figure")) if (figure.checkVisibility?.() === false) copy?.setAttribute(HIDDEN_FIGURE, "");
+  const counters: Element[] = [];
+  for (const [image, copy] of both("img")) {
+    if (!copy) continue;
+    const { naturalWidth, naturalHeight } = image as HTMLImageElement;
+    const declared = [image.getAttribute("width"), image.getAttribute("height")].every(size => size !== null && Number(size) <= 2);
+    // One dot that was really loaded, not one that stands in for a picture still to come, only counts readers.
+    const dot = naturalWidth > 0 && naturalWidth <= 2 && naturalHeight <= 2 && !image.closest("picture") &&
+      ![...image.attributes].some(({ name }) => /srcset|^data-/.test(name));
+    if (declared || dot) { counters.push(copy); continue; }
+    if (image.checkVisibility?.() !== true) continue;
+    // "s:hidden" means hidden on small screens. The extractor takes it for hidden, but here it is shown.
+    for (let node: Element | null = copy; node && node !== clean.body; node = node.parentElement) {
+      const names = [...node.classList].filter(name => /:(?:hidden|invisible)$/.test(name));
+      if (names.length) node.classList.remove(...names);
+    }
+  }
+  for (const copy of counters) copy.remove();
+}
+
 export async function extractGeneric(doc: Document, url: string): Promise<CapturedDocument> {
   const sourceText = doc.body?.innerText ?? doc.body?.textContent ?? "";
   const base = doc.baseURI && /^https?:/i.test(doc.baseURI) ? doc.baseURI : url;
@@ -269,10 +295,7 @@ export async function extractGeneric(doc: Document, url: string): Promise<Captur
   // and cannot resolve styles themselves.
   const clean = doc.cloneNode(true) as Document;
   markVisualBlocks(doc, clean);
-  const figures = clean.querySelectorAll("aside figure");
-  doc.querySelectorAll("aside figure").forEach((figure, index) => {
-    if (figure.checkVisibility?.() === false) figures[index]?.setAttribute(HIDDEN_FIGURE, "");
-  });
+  readShownPictures(doc, clean);
   choosePictures(clean); // while <noscript> is still there
   const shape = readPageShape(clean);
   stripFurniture(clean, shape);

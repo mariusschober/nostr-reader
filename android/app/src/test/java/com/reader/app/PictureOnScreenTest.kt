@@ -127,6 +127,27 @@ class PictureOnScreenTest {
     body.viewTreeObserver.dispatchOnPreDraw()
   }
 
+  @Test fun aSlowSwipeOverTextThatCannotMoveSelectsNothing() {
+    show("One short paragraph that fits on the screen.", emptyMap()); load(); drawn()
+    fun send(action: Int, y: Float, at: Long) = MotionEvent.obtain(0, at, action, 60f, y, 0).let { view.dispatchTouchEvent(it); it.recycle() }
+    val y = body.totalPaddingTop + 10f
+    fun hold(move: Float): Boolean {
+      send(MotionEvent.ACTION_DOWN, y, 0)
+      if (move > 0) send(MotionEvent.ACTION_MOVE, y + move, 50)
+      shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+      return (body.selectionStart != body.selectionEnd).also { send(MotionEvent.ACTION_CANCEL, y + move, 2_000) }
+    }
+    assertFalse(hold(200f))
+    assertTrue("holding still selects a word", hold(0f))
+  }
+
+  @Test fun theTextForgetsWhereItWasTappedWhenAPictureOpensOverIt() {
+    show((1..80).joinToString("\n\n") { "Paragraph number $it of the text." }, emptyMap()); load()
+    android.text.Selection.setSelection(body.text as android.text.Spannable, 5)
+    view.dispatchWindowFocusChanged(false)
+    assertEquals(-1, body.selectionStart)
+  }
+
   @Test fun bothHalvesOfAPictureTakeATap() {
     show("Before\n\n![A cat](https://e.org/cat.png)\n\nAfter the picture.", mapOf("https://e.org/cat.png" to plain(Color.RED)))
     load(); count(Color.RED)

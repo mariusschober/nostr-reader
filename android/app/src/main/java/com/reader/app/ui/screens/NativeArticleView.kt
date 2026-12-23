@@ -325,6 +325,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       MotionEvent.ACTION_MOVE -> {
         velocity?.addMovement(event)
         if (pen || hasSelection()) flingEligible = false
+        // At its end a text cannot follow the finger, and then a slow swipe would count as holding still.
+        else if (maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) > touchConfig.scaledTouchSlop) body.cancelLongPress()
         if (pen || actionMode != null || body.selectionStart != body.selectionEnd) swipeEligible = false
         if (!swiping && kotlin.math.abs(dy) > dp(12)) swipeEligible = false
         if (!swiping && swipeEligible && kotlin.math.abs(dx) > dp(20) && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.7f &&
@@ -648,6 +650,11 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       (body.text as? Spannable)?.let { android.text.Selection.removeSelection(it) }
       body.clearFocus()
     }
+  }
+  /** A picture, table or menu opens over the text. On return the text view would scroll to where it was last tapped. */
+  override fun dispatchWindowFocusChanged(hasFocus: Boolean) {
+    if (!hasFocus) clearIdleTextCursor()
+    super.dispatchWindowFocusChanged(hasFocus)
   }
   fun retainPassageOnLayout(pinEnd: Boolean = false) {
     pendingViewportAnchor = currentCursor(); pendingViewportAtEnd = pinEnd
