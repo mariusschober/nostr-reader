@@ -160,7 +160,13 @@ export function resolveReferences(root: ParentNode, base: string): void {
   choosePictures(root);
   for (const image of [...root.querySelectorAll("img")]) {
     const resolved = absolute(image.getAttribute("src"), base);
-    if (resolved) image.setAttribute("src", resolved);
+    if (!resolved) continue;
+    image.setAttribute("src", resolved);
+    // The choice is made. Extractors take any other attribute that looks like the address of a picture
+    // for the better one: on Wikipedia that is the page about the picture.
+    for (const { name, value } of [...image.attributes]) {
+      if (name !== "src" && name !== "alt" && name !== "title" && (name === "loading" || /srcset|^data-src/.test(name) || /\.(?:jpe?g|png|webp|gif|avif|svg)\b|^https?:/i.test(value))) image.removeAttribute(name);
+    }
   }
 }
 

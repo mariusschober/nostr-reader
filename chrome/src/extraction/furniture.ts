@@ -204,10 +204,35 @@ function threadIsThePage(doc: Document, shape: PageShape): boolean {
   return inThreads > shape.total * 0.8 && shape.total - inThreads < REMAINING_PROSE;
 }
 
+export const HIDDEN_FIGURE = "data-reader-hidden";
+
+/**
+ * Some magazines set the pictures of the article itself into <aside>. Such an aside holds nothing but
+ * figures that lead nowhere; a box with links, a form or text of its own is not one. The figures move
+ * out of it, because every extractor throws an aside away.
+ */
+function freeFigures(doc: Document, shape: PageShape): void {
+  const seen = new Set<string>();
+  for (const aside of [...doc.querySelectorAll("aside")]) {
+    const figures = [...aside.querySelectorAll("figure")].filter(figure => figure.querySelector("img") && !figure.parentElement?.closest("figure"));
+    if (!figures.length || aside.querySelector("a img, form, nav") || furnitureKind(aside)) continue;
+    const own = (shape.prose.get(aside) ?? 0) - figures.reduce((sum, figure) => sum + (shape.prose.get(figure) ?? 0), 0);
+    if (own > 40) continue;
+    // The same picture again for narrow screens: not shown here, or with the same description.
+    aside.replaceWith(...figures.filter(figure => {
+      const name = figure.querySelector("img")?.getAttribute("alt")?.trim() ?? "";
+      if (figure.hasAttribute(HIDDEN_FIGURE) || (name && seen.has(name))) return false;
+      seen.add(name);
+      return true;
+    }));
+  }
+}
+
 /** Remove page furniture from a clone. Never touches the live page. */
 export function stripFurniture(doc: Document, shape: PageShape = readPageShape(doc)): PageShape {
   const discussion = threadIsThePage(doc, shape);
   for (const el of [...doc.querySelectorAll("script, style, noscript, template")]) el.remove();
+  freeFigures(doc, shape);
   for (const el of [...doc.querySelectorAll("[hidden]")]) if (removable(shape, el, null)) el.remove();
   for (const el of [...doc.querySelectorAll("nav, footer, aside")]) {
     if (!el.isConnected || el.parentElement?.closest("article")) continue;

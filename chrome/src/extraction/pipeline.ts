@@ -5,7 +5,7 @@ import Defuddle from "defuddle";
 import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
 import { escapePlainText, escapeText } from "../protocol/core.js";
-import { focusOnArticle, readPageShape, stripFurniture, type PageShape } from "./furniture.js";
+import { HIDDEN_FIGURE, focusOnArticle, readPageShape, stripFurniture, type PageShape } from "./furniture.js";
 import { choosePictures, dropInvisible, normalizeStructure } from "./normalize.js";
 import type { SelectionSnapshot } from "./selection.js";
 
@@ -269,6 +269,10 @@ export async function extractGeneric(doc: Document, url: string): Promise<Captur
   // and cannot resolve styles themselves.
   const clean = doc.cloneNode(true) as Document;
   markVisualBlocks(doc, clean);
+  const figures = clean.querySelectorAll("aside figure");
+  doc.querySelectorAll("aside figure").forEach((figure, index) => {
+    if (figure.checkVisibility?.() === false) figures[index]?.setAttribute(HIDDEN_FIGURE, "");
+  });
   choosePictures(clean); // while <noscript> is still there
   const shape = readPageShape(clean);
   stripFurniture(clean, shape);

@@ -226,10 +226,30 @@ internal object PageFurniture {
   private fun Element.isAttached() = ownerDocument() != null
   private fun Element.isInArticle() = parents().any { it.normalName() == "article" }
 
+  /**
+   * Some magazines set the pictures of the article itself into an aside, which every extractor throws
+   * away. Such an aside holds nothing but figures that lead nowhere. They move out of it.
+   */
+  private fun freeFigures(doc: Document, shape: Shape) {
+    val seen = HashSet<String>()
+    for (aside in doc.select("aside")) {
+      val figures = aside.select("figure:has(img)").filter { figure -> figure.parents().none { it.normalName() == "figure" } }
+      if (figures.isEmpty() || aside.selectFirst("a img, form, nav") != null || shape.kindOf(aside) != null) continue
+      if ((shape.prose[aside] ?: 0) - figures.sumOf { shape.prose[it] ?: 0 } > 40) continue
+      // The same picture again for narrow screens has the same description.
+      for (figure in figures) {
+        val name = figure.selectFirst("img")!!.attr("alt").trim()
+        if (seen.add(name) || name.isEmpty()) aside.before(figure)
+      }
+      aside.remove()
+    }
+  }
+
   /** Remove the furniture from [doc]. Elements the page itself hides go with it. */
   fun strip(doc: Document, shape: Shape) {
     val discussion = threadIsThePage(doc, shape)
     doc.select("script, style, noscript, template").remove()
+    freeFigures(doc, shape)
     for (element in doc.select("[hidden], [aria-hidden=true], iframe, object, embed")) if (shape.removable(element, null)) element.remove()
     for (element in doc.select("nav, footer, aside, [role=banner], [role=contentinfo], [role=complementary]")) {
       if (!element.isAttached() || element.isInArticle()) continue

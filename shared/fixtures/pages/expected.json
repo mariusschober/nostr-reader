@@ -172,6 +172,28 @@
       "drop": [
         "in your inbox every Sunday morning"
       ]
+    },
+    {
+      "file": "figures-in-asides.html",
+      "url": "https://example.org/figures-in-asides",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "wrote a report of eleven pages",
+        "https://example.org/wheel.webp",
+        "lost two teeth",
+        "https://example.org/pictures/quay-960.jpg",
+        "nobody waited for anybody",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "File:Quay.jpg",
+        "wheel-narrow",
+        "ada.webp",
+        "Senior Staff Writer",
+        "whose bread had always",
+        "recycled charts"
+      ]
     }
   ]
 }

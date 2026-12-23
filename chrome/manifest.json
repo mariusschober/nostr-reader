@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Reader",
-  "version": "0.9.0.3",
-  "version_name": "0.9.0-beta.3",
+  "version": "0.9.0.4",
+  "version_name": "0.9.0-beta.4",
   "description": "Private one-click reading inbox over encrypted Nostr transport.",
   "action": {
     "default_icon": {
