@@ -134,6 +134,27 @@ object HighlightAnchors {
       projection.text.substring(end, projection.graphemes.ceil((end + 64).coerceAtMost(projection.text.length))))
   }
 
+  /**
+   * Where to draw a highlight, or null. An article can be shown slightly differently than when the
+   * highlight was made. Then the quotation is looked for in its own paragraphs, and only if it stands
+   * there once is it certain what was meant.
+   */
+  fun shown(value: HighlightEntity, projection: RenderedProjection): IntRange? = shown(HighlightMark(value.id, value.documentId, value.color,
+    value.createdAt, value.startBlockId, value.startOffset, value.endBlockId, value.endOffset, value.projectionVersion, value.quote), projection)
+
+  fun shown(value: HighlightMark, projection: RenderedProjection): IntRange? {
+    if (value.projectionVersion != RENDERED_PROJECTION_VERSION || value.quote.isEmpty()) return null
+    val first = projection.block(value.startBlockId) ?: return null
+    val last = projection.block(value.endBlockId) ?: return null
+    val start = projection.offset(value.startBlockId, value.startOffset)
+    if (projection.text.startsWith(value.quote, start) && start + value.quote.length == projection.offset(value.endBlockId, value.endOffset)) return start until start + value.quote.length
+    if (last.end < first.start) return null
+    val near = projection.text.substring(first.start, last.end)
+    val at = near.indexOf(value.quote)
+    if (at < 0 || near.indexOf(value.quote, at + 1) >= 0) return null
+    return first.start + at until first.start + at + value.quote.length
+  }
+
   /** Never attach repeated text to the first match. Context fallback must be unique. */
   fun resolve(value: HighlightEntity, projection: RenderedProjection): IntRange? {
     if (value.projectionVersion == RENDERED_PROJECTION_VERSION &&

@@ -1,0 +1,202 @@
+{
+  "about": "One article inside the page structures of common publishing systems. Every 'keep' phrase must survive capture and no 'drop' phrase may, in Chrome and on Android. The article text is original.",
+  "pages": [
+    {
+      "file": "substack-post.html",
+      "url": "https://example.org/substack-post",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "Thanks for reading Slow Letters",
+        "Loved this one",
+        "home for great culture"
+      ]
+    },
+    {
+      "file": "wordpress-cookie-notice.html",
+      "url": "https://example.org/wordpress-cookie-notice",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "We use cookies to ensure",
+        "drives visitors mad",
+        "bad heater",
+        "Leave a Comment",
+        "A lamp for the lighthouse"
+      ]
+    },
+    {
+      "file": "elementor-page.html",
+      "url": "https://example.org/elementor-page",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "designed with care in a warehouse"
+      ]
+    },
+    {
+      "file": "blogger-post.html",
+      "url": "https://example.org/blogger-post",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "please write about the tide tables",
+        "Retired pilot, two dogs"
+      ]
+    },
+    {
+      "file": "genesis-content-sidebar.html",
+      "url": "https://example.org/genesis-content-sidebar",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "back in stock this week only",
+        "in a very cold year"
+      ]
+    },
+    {
+      "file": "jetpack-reblog.html",
+      "url": "https://example.org/jetpack-reblog",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "Share this:",
+        "A lamp for the lighthouse"
+      ]
+    },
+    {
+      "file": "teasers-above-story.html",
+      "url": "https://example.org/teasers-above-story",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "Another story from our archive",
+        "a baker wrote down the rain"
+      ]
+    },
+    {
+      "file": "consent-longer-than-article.html",
+      "url": "https://example.org/consent-longer-than-article",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "stores an identifier on your device",
+        "We value your privacy"
+      ]
+    },
+    {
+      "file": "comments-longer-than-article.html",
+      "url": "https://example.org/comments-longer-than-article",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "remembers a clock tower of their own",
+        "30 comments"
+      ]
+    },
+    {
+      "file": "div-paragraphs.html",
+      "url": "https://example.org/div-paragraphs",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "a town which believes in luck is kinder",
+        "wrote a report of eleven pages",
+        "nobody waited for anybody",
+        "a missing explanation is a missing purpose",
+        "left late, full, and nobody complained"
+      ],
+      "drop": [
+        "in your inbox every Sunday morning"
+      ]
+    },
+    {
+      "file": "figures-in-asides.html",
+      "url": "https://example.org/figures-in-asides",
+      "title": "The Harbour Clock That Ran Slow",
+      "keep": [
+        "wound the clock on the quay",
+        "wrote a report of eleven pages",
+        "https://example.org/wheel.webp",
+        "lost two teeth",
+        "https://example.org/pictures/quay-960.jpg",
+        "nobody waited for anybody",
+        "left late, full, and nobody complained",
+        "a missing explanation, as she said, is a missing purpose"
+      ],
+      "drop": [
+        "File:Quay.jpg",
+        "wheel-narrow",
+        "ada.webp",
+        "Senior Staff Writer",
+        "whose bread had always",
+        "recycled charts",
+        "count.gif",
+        "track.gif"
+      ]
+    }
+  ]
+}

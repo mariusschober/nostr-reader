@@ -82,6 +82,7 @@ class TtsPlaybackService : MediaSessionService() {
 
     speechEngine.onReady = { narration.refreshVoice() }
     speechEngine.onFocusLost = { pause() }
+    speechEngine.onFocusReturned = { narration.play() }
     narration.onState = { state ->
       if (!starts.isPending) {
         TtsPlaybackBus.publish(state)

@@ -4,6 +4,7 @@ import { generateSecretKey, finalizeEvent, getEventHash, getPublicKey, verifyEve
 import * as nip44 from "./nip44.js";
 import { SimplePool } from "nostr-tools/pool";
 import { READER_PROTOCOL, RUMOR_KIND } from "../protocol/core.js";
+import { PartialAnswer } from "./partial-answer.js";
 import { parseStrictJson } from "../protocol/strict-json.js";
 
 export const SEAL_KIND = 13;
@@ -209,8 +210,13 @@ async function boundedQuery(
   let subscription: ReturnType<typeof relay.subscribe> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await new Promise<PoolQueryEvent[]>((resolve, reject) => {
+    return await new Promise<PoolQueryEvent[]>((resolve, fail) => {
       const events: PoolQueryEvent[] = [];
+      // On a slow line a relay needs longer than we wait. Throwing its answer away meant asking for
+      // the same events again and again, and never getting past them. A relay that breaks the
+      // protocol is not believed, whatever it sent before.
+      const reject = (error: unknown) => fail(events.length && !(error instanceof ClientProtocolError)
+        ? new PartialAnswer(boundedRelayEvents(events), error instanceof Error ? error.message : String(error)) : error);
       socket.onmessage = event => {
         try {
           if (typeof event.data !== "string") throw new ClientProtocolError("binary relay frame");
@@ -263,16 +269,20 @@ export async function queryRelayWithAuth(
     try {
       events = await boundedQuery(controller.relay, filter, maxWait);
     } catch (error) {
-      if (!isAuthRequired(error)) throw error;
+      if (error instanceof PartialAnswer || !isAuthRequired(error)) throw error;
       await bounded(controller.auth.authenticate(), 2500, "relay authentication");
       events = await boundedQuery(controller.relay, filter, maxWait);
     }
-    const pending = controller.auth.current();
-    if (pending) await bounded(pending, 2500, "relay authentication");
+    // Relays may ask for a login and still answer without it. Then a login that fails costs nothing.
+    if (!events.length) {
+      const pending = controller.auth.current();
+      if (pending) await bounded(pending, 2500, "relay authentication");
+    }
     const failure = controller.auth.failure();
     if (failure) throw failure;
     return boundedRelayEvents(events);
   } catch (error) {
+    if (error instanceof PartialAnswer && !controller.auth.failure()) throw error;
     throw new Error(sanitizedReason(controller.auth.failure() ?? error, controller.auth.challenges()));
   }
 }

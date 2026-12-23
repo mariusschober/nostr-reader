@@ -3,6 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 pub const READER_PROTOCOL: &str = "reader/2";
 pub const SYNC_WINDOW_DAYS: i64 = 10;
@@ -13,47 +14,89 @@ pub const MAX_CHUNKS: usize = 512;
 pub const MAX_TITLE_LEN: usize = 500;
 pub const MAX_URL_LEN: usize = 2000;
 
+/// What PROTOCOL.md counts as white space. Every runtime uses this list and never its own idea of
+/// white space (`char::is_whitespace` differs from Java, JavaScript and Swift).
+fn is_line_space(c: char) -> bool {
+    matches!(c,
+        '\t'..='\r' | '\u{1c}'..=' ' | '\u{a0}' | '\u{1680}' | '\u{180e}' | '\u{2000}'..='\u{200a}'
+        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
+}
+
+/// Between two words: the same list without the control characters and U+180E.
+fn is_word_space(c: char) -> bool {
+    is_line_space(c) && !matches!(c, '\u{b}' | '\u{1c}'..='\u{1f}' | '\u{180e}')
+}
+
 /// Canonicalize markdown per PROTOCOL.md. Returns canonical text.
 pub fn canonicalize(input: &str) -> String {
     let nfc: String = input.nfc().collect();
     let lf = nfc.replace("\r\n", "\n").replace('\r', "\n");
-    let mut out_lines: Vec<String> = Vec::new();
-    for line in lf.lines() {
-        out_lines.push(line.trim_end().to_string());
-    }
-    let mut collapsed: Vec<String> = Vec::new();
+    let mut out = String::with_capacity(lf.len() + 1);
     let mut blanks = 0;
-    for l in out_lines {
-        if l.trim().is_empty() {
-            blanks += 1;
-            if blanks <= 2 {
-                collapsed.push(String::new());
-            }
-        } else {
-            blanks = 0;
-            collapsed.push(l);
+    for raw in lf.split('\n') {
+        let line = raw.trim_end_matches(is_line_space);
+        if line.is_empty() {
+            blanks = if out.is_empty() { 0 } else { (blanks + 1).min(2) };
+            continue;
         }
+        if !out.is_empty() {
+            out.push('\n');
+            (0..blanks).for_each(|_| out.push('\n'));
+        }
+        out.push_str(line);
+        blanks = 0;
     }
-    let mut s = collapsed.join("\n");
-    // Drop a body H1 that duplicates the title is done by callers with metadata;
-    // core guarantees the mechanical normal form only.
-    s = s.trim_matches('\n').to_string() + "\n";
-    s
+    out.push('\n');
+    out
 }
 
-/// Escape literal plain-text so it is never interpreted as markdown.
+/// Escape plain text so that Markdown shows exactly that text. Mirrors `escapePlainText` in the
+/// Chrome and Android cores; `text-v2.json` pins the result.
 pub fn escape_plain_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for ch in input.chars() {
-        match ch {
-            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '!' | '|' | '>' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            _ => out.push(ch),
+    input.split('\n').map(escape_line).collect::<Vec<_>>().join("\n")
+}
+
+fn escape_line(raw: &str) -> String {
+    // Markdown would take the indentation of a plain text for code.
+    let chars: Vec<char> = raw.trim_start_matches([' ', '\t']).chars().collect();
+    let gap = |at: usize| chars.get(at).map_or(true, |c| matches!(c, ' ' | '\t'));
+    let run = |mark: char| chars.iter().take_while(|c| **c == mark).count();
+    let digits = chars.iter().take_while(|c| c.is_ascii_digit()).count();
+    // The one character that would start a heading, quote, list, underline or rule.
+    let line_mark = match chars.first() {
+        Some('#') if run('#') <= 6 && gap(run('#')) => Some(0),
+        Some('>') => Some(0),
+        Some('+') if gap(1) => Some(0),
+        Some('-') if gap(1) || chars[1] == '-' => Some(0),
+        Some('=') if chars[run('=')..].iter().all(|c| matches!(c, ' ' | '\t')) => Some(0),
+        Some(_) if (1..=9).contains(&digits) && matches!(chars.get(digits), Some('.' | ')')) && gap(digits + 1) => Some(digits),
+        _ => None,
+    };
+    let mut out = String::with_capacity(raw.len() + 8);
+    for (at, c) in chars.iter().enumerate() {
+        let markup = match c {
+            '\\' | '`' | '*' | '[' | ']' | '~' => true,
+            '_' => !(at > 0 && is_letter_or_number(chars[at - 1]) && chars.get(at + 1).is_some_and(|c| is_letter_or_number(*c))),
+            '<' => chars.get(at + 1).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '!' | '/' | '?')),
+            '&' => starts_entity(&chars[at + 1..]),
+            _ => false,
+        };
+        if markup || line_mark == Some(at) {
+            out.push('\\');
         }
+        out.push(*c);
     }
     out
+}
+
+fn starts_entity(rest: &[char]) -> bool {
+    let name = if rest.first() == Some(&'#') { &rest[1..] } else { rest };
+    let length = name.iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+    (1..=32).contains(&length) && name.get(length) == Some(&';')
+}
+
+fn is_letter_or_number(c: char) -> bool {
+    matches!(c.general_category_group(), GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -141,12 +184,13 @@ pub fn sync_since(now_secs: i64) -> i64 {
     now_secs - SYNC_WINDOW_DAYS * 86400
 }
 
-/// Count readable words (excludes fenced code + raw URLs, best-effort).
+/// Count readable words (excludes fenced code, bare links and list markers). A display hint: a
+/// receiver counts again and never refuses an article over this number.
 pub fn word_count(canonical: &str) -> usize {
     let mut in_fence = false;
     let mut n = 0;
-    for line in canonical.lines() {
-        let t = line.trim();
+    for line in canonical.split('\n') {
+        let t = line.trim_matches(is_line_space);
         if t.starts_with("```") {
             in_fence = !in_fence;
             continue;
@@ -154,21 +198,27 @@ pub fn word_count(canonical: &str) -> usize {
         if in_fence {
             continue;
         }
-        for w in t.split_whitespace() {
-            if w.starts_with("http://") || w.starts_with("https://") {
-                continue;
-            }
-            // Skip standalone list/quote markers so counts match TS/Kotlin/Swift.
-            let marker = (w.chars().all(|c| matches!(c, '-' | '*' | '+' | '>')))
-                || (w.len() >= 2 && w[..w.len() - 1].chars().all(|c| c.is_ascii_digit())
-                    && matches!(w.chars().last(), Some('.') | Some(')')));
-            if marker {
-                continue;
-            }
-            n += 1;
-        }
+        n += t.split(is_word_space).filter(|w| !w.is_empty() && is_word(w)).count();
     }
     n
+}
+
+fn is_word(w: &str) -> bool {
+    if w.starts_with("http://") || w.starts_with("https://") {
+        return false;
+    }
+    if w.chars().all(|c| matches!(c, '-' | '*' | '+' | '>')) {
+        return false;
+    }
+    match w.strip_suffix(['.', ')']) {
+        Some(number) => number.is_empty() || !number.chars().all(is_decimal_digit),
+        None => true,
+    }
+}
+
+/// Unicode general category Nd.
+fn is_decimal_digit(c: char) -> bool {
+    c.general_category() == GeneralCategory::DecimalNumber
 }
 
 pub fn reading_minutes(word_count: usize) -> u32 {
@@ -213,34 +263,111 @@ pub fn focal_index(token_len: usize) -> usize {
 
 /// Split semantic text into narration sentences (TTS model: skip code).
 pub fn narrate_sentences(blocks: &[(&str, bool)]) -> Vec<String> {
-    // (text, is_code) pairs; code blocks skipped.
+    // (text, is_code) pairs; code blocks skipped. Same rule as the app's tts/Sentences.kt.
+    blocks.iter().filter(|(_, is_code)| !is_code).flat_map(|(text, _)| sentences(text)).collect()
+}
+
+/// Never the last word of a sentence.
+const TITLES: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "prof", "st", "vs", "cf", "ca", "approx", "bzw", "vgl", "hr", "fr", "gen", "sen", "rep",
+    "gov", "capt", "lt", "col", "sgt", "e.g", "i.e", "z.b", "d.h", "u.a", "u.s", "u.k", "v.a", "z.t", "sog", "ggf",
+    "evtl", "inkl", "bspw",
+];
+/// Only an abbreviation in front of a number: "No. 5", "S. 12".
+const COUNTED: &[&str] =
+    &["no", "nr", "art", "abs", "vol", "fig", "pp", "p", "s", "ch", "sec", "bd", "kap", "abb", "tab"];
+const STOPS: &str = ".!?…";
+const WIDE_STOPS: &str = "。！？";
+const CLOSERS: &str = "\"'”’»“‘«)]}›‹」』）】";
+
+fn is_stop(c: char) -> bool {
+    STOPS.contains(c) || WIDE_STOPS.contains(c)
+}
+
+fn sentences(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
-    for (text, is_code) in blocks {
-        if *is_code {
+    let mut start = 0;
+    let mut close = |end: usize| {
+        let part = &chars[start..end];
+        if part.iter().any(|c| !c.is_whitespace() && !is_stop(*c)) {
+            out.push(part.iter().collect::<String>().trim().to_string());
+        }
+        start = end;
+    };
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at] == '\n' {
+            close(at);
+        }
+        if !is_stop(chars[at]) {
+            at += 1;
             continue;
         }
-        let mut cur = String::new();
-        for ch in text.chars() {
-            cur.push(ch);
-            if matches!(ch, '.' | '!' | '?' | '\n') && cur.trim().len() > 1 {
-                let s = cur.trim().to_string();
-                if !s.is_empty() {
-                    out.push(s);
-                }
-                cur = String::new();
-            }
+        let mut end = at + 1;
+        while end < chars.len() && is_stop(chars[end]) {
+            end += 1;
         }
-        let s = cur.trim().to_string();
-        if !s.is_empty() {
-            out.push(s);
+        let wide = WIDE_STOPS.contains(chars[end - 1]);
+        let single = end - at == 1 && chars[at] == '.';
+        while end < chars.len() && CLOSERS.contains(chars[end]) {
+            end += 1;
         }
+        if wide || ends_here(&chars, at, end, single) {
+            close(end);
+        }
+        at = end;
     }
+    close(chars.len());
     out
+}
+
+fn ends_here(chars: &[char], stop: usize, end: usize, single: bool) -> bool {
+    if end < chars.len() && !chars[end].is_whitespace() {
+        return false;
+    }
+    let mut next = end;
+    while next < chars.len() && chars[next].is_whitespace() {
+        if chars[next] == '\n' {
+            return true;
+        }
+        next += 1;
+    }
+    let Some(following) = chars.get(next) else { return true };
+    if following.is_lowercase() {
+        return false;
+    }
+    if !single {
+        return true;
+    }
+    let mut from = stop;
+    while from > 0 && (chars[from - 1].is_alphanumeric() || chars[from - 1] == '.') {
+        from -= 1;
+    }
+    let word: String = chars[from..stop].iter().collect::<String>().to_lowercase();
+    let length = word.chars().count();
+    let number = length > 0 && word.chars().all(|c| c.is_ascii_digit());
+    !(TITLES.contains(&word.as_str())
+        || (COUNTED.contains(&word.as_str()) && following.is_ascii_digit())
+        || (length == 1 && word.chars().all(char::is_alphabetic))
+        || (length <= 2 && number && !following.is_ascii_digit()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_stop_is_not_always_an_end() {
+        let said = narrate_sentences(&[
+            ("Dr. Meyer paid 3.5 euros, z. B. on example.com. He left!\nReally? Yes.", false),
+            ("let x = 1.", true),
+        ]);
+        assert_eq!(
+            said,
+            ["Dr. Meyer paid 3.5 euros, z. B. on example.com.", "He left!", "Really?", "Yes."]
+        );
+    }
     use serde_json::Value;
 
     fn codec_fixture() -> Value {
@@ -255,6 +382,22 @@ mod tests {
             document_id(md),
             "78dad25a190e768000a895240766cbbcaab76c3d49db0129b5ba703ce5bff2d8"
         );
+    }
+
+    #[test]
+    fn text_vectors_agree_with_every_other_runtime() {
+        let fixture: Value = serde_json::from_str(include_str!("../../shared/test-vectors/text-v2.json")).unwrap();
+        for vector in fixture["vectors"].as_array().unwrap() {
+            let name = vector["name"].as_str().unwrap();
+            let canonical = vector["canonicalMarkdown"].as_str().unwrap();
+            assert_eq!(canonicalize(vector["source"].as_str().unwrap()), canonical, "{name}");
+            assert_eq!(canonicalize(canonical), canonical, "{name}");
+            assert_eq!(document_id(canonical), vector["documentId"].as_str().unwrap(), "{name}");
+            assert_eq!(word_count(canonical) as u64, vector["words"].as_u64().unwrap(), "{name}");
+        }
+        for escape in fixture["escapes"].as_array().unwrap() {
+            assert_eq!(escape_plain_text(escape["text"].as_str().unwrap()), escape["markdown"].as_str().unwrap());
+        }
     }
 
     #[test]

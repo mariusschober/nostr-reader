@@ -8,15 +8,29 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(ReaderCore.documentId(golden), "78dad25a190e768000a895240766cbbcaab76c3d49db0129b5ba703ce5bff2d8")
         XCTAssertEqual(ReaderCore.wordCount(golden), 13)
     }
-    func testCodecV2VectorsAreByteExactAndDecodable() throws {
+    private func sharedVectors(_ name: String) throws -> [String: Any] {
         let testFile = URL(fileURLWithPath: #filePath)
         let repository = testFile
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let data = try Data(contentsOf: repository.appendingPathComponent("shared/test-vectors/codec-v2.json"))
-        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let data = try Data(contentsOf: repository.appendingPathComponent("shared/test-vectors/\(name)"))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+    func testTextVectorsAgreeWithEveryOtherRuntime() throws {
+        let vectors = try XCTUnwrap(sharedVectors("text-v2.json")["vectors"] as? [[String: Any]])
+        for vector in vectors {
+            let name = try XCTUnwrap(vector["name"] as? String)
+            let canonical = try XCTUnwrap(vector["canonicalMarkdown"] as? String)
+            // Compared as bytes: Swift strings are equal when they are only canonically equivalent.
+            XCTAssertEqual(Data(ReaderCore.canonicalize(try XCTUnwrap(vector["source"] as? String)).utf8), Data(canonical.utf8), name)
+            XCTAssertEqual(ReaderCore.documentId(canonical), vector["documentId"] as? String, name)
+            XCTAssertEqual(ReaderCore.wordCount(canonical), vector["words"] as? Int, name)
+        }
+    }
+    func testCodecV2VectorsAreByteExactAndDecodable() throws {
+        let fixture = try sharedVectors("codec-v2.json")
         XCTAssertEqual(fixture["protocol"] as? String, "reader/2")
         let vectors = try XCTUnwrap(fixture["vectors"] as? [[String: Any]])
         for vector in vectors {

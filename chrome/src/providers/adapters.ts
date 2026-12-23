@@ -1,6 +1,7 @@
 // Provider adapters: semantic-role-first selectors with structural fallbacks.
 // Must never break generic toolbar capture if the DOM redesigns.
 import { mdFromHtml, type CapturedDocument } from "../extraction/pipeline.js";
+import { keepLineBreaks, normalizeStructure } from "../extraction/normalize.js";
 
 export interface ProviderAdapter {
   id: "chatgpt" | "claude" | "gemini" | "perplexity" | "notebook" | "grok" | "substack" | "x";
@@ -22,11 +23,22 @@ function q<T extends Element>(root: ParentNode, sels: string[]): T[] {
   return [];
 }
 
-function subtreeMarkdown(el: HTMLElement, title: string, url: string): CapturedDocument {
+function subtreeMarkdown(el: HTMLElement, title: string, url: string, preserveBreaks = false): CapturedDocument {
   const clone = el.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll("button, nav, script, style, [data-reader-ui], [hidden], [aria-hidden='true']").forEach(node => node.remove());
+  clone.querySelectorAll("button, nav, script, style, [data-reader-ui]").forEach(node => node.remove());
+  if (preserveBreaks) keepLineBreaks(clone);
+  // Formulas first: the drawn copy is aria-hidden and the readable one is not
+  // something Markdown can carry, so removing hidden nodes lost them both.
+  normalizeStructure(clone, url);
+  clone.querySelectorAll("[hidden], [aria-hidden='true']").forEach(node => node.remove());
   const markdown = mdFromHtml(clone.innerHTML);
-  return { title, markdown, sourceUrl: url, confidence: markdown.trim() ? "high" : "low" };
+  return { title, markdown, sourceUrl: url, confidence: markdown.trim() ? "high" : "low", hasBody: !!markdown.trim() };
+}
+
+/** The provider is still writing this answer; saving now would cut it off. */
+export function isStreaming(response: Element): boolean {
+  return !!response.closest('[aria-busy="true"], [data-is-streaming="true"]') ||
+    !!response.querySelector('[data-is-streaming="true"], .result-streaming');
 }
 
 function host(url: URL, expected: string): boolean {
@@ -212,6 +224,16 @@ export const perplexityAdapter: ProviderAdapter = {
 };
 
 /** Conservative candidate scopes. Live provider acceptance is recorded separately. */
+/** X names a tab `(3) Ada on X: "The post https://t.co/…" / X`. A library needs who and what. */
+export function postTitle(title: string): string {
+  const post = /^(?:\(\d+\+?\)\s*)?(.+?) (?:on|auf) X: ["“„](.*?)["”“]? \/ X$/s.exec(title.trim());
+  if (!post) return title.trim().replace(/^\(\d+\+?\)\s*/, "").replace(/ \/ X$/, "");
+  const words = post[2]!.replace(/https?:\/\/t\.co\/\S+/g, "").replace(/\s+/g, " ").trim();
+  if (!words) return post[1]!;
+  const short = words.length <= 90 ? words : `${words.slice(0, 90).replace(/\s+\S*$/, "")}…`;
+  return `${post[1]}: ${short}`;
+}
+
 function scopedAdapter(id: ProviderAdapter["id"], hosts: string[], routes: RegExp, selectors: string[]): ProviderAdapter {
   return {
     id,
@@ -220,15 +242,24 @@ function scopedAdapter(id: ProviderAdapter["id"], hosts: string[], routes: RegEx
       const found = q<HTMLElement>(root, selectors);
       if (id !== "x") return found;
       const path = (root as Document).location?.pathname ?? (root as Element).ownerDocument?.location?.pathname;
-      return found.filter(el => el.matches('[data-testid="articleContent"]') || [...(el.closest('article')?.querySelectorAll('a[href]') ?? [])]
-        .some(link => { try { return new URL((link as HTMLAnchorElement).href).pathname === path; } catch { return false; } }));
+      return found.filter(el => {
+        if (el.matches('[data-testid="articleContent"]')) return true;
+        const post = el.closest("article");
+        // A quoted post is nested in the same article and comes second.
+        if (!post || post.querySelector('[data-testid="tweetText"]') !== el) return false;
+        const samePath = (link: Element) => {
+          try { return new URL((link as HTMLAnchorElement).href).pathname === path; } catch { return false; }
+        };
+        // Its own address is on the date. A link in the words may lead anywhere, also from a reply to this post.
+        return [...post.querySelectorAll("a[href]")].some(link => !link.closest('[data-testid="tweetText"]') && samePath(link));
+      });
     },
     findMountTarget: (response) => safeResponseRoot(response),
-    extractResponse: (response, title, url) => subtreeMarkdown(response, title, url),
-    extractConversationTitle: doc => doc.title.trim() || null,
+    extractResponse: (response, title, url) => subtreeMarkdown(response, title, url, id === "x"),
+    extractConversationTitle: doc => (id === "x" ? postTitle(doc.title) : doc.title.trim()) || null,
   };
 }
-export const notebookAdapter = scopedAdapter("notebook", ["notebook.google.com"], /^\/(?:notebook|chat|notes)(?:\/|$)/,
+export const notebookAdapter = scopedAdapter("notebook", ["notebook.google.com", "notebooklm.google.com"], /^\/(?:notebook|chat|notes)(?:\/|$)/,
   ['[data-message-author-role="assistant"]', '[data-role="assistant"]', '[data-testid="text-note"]']);
 export const grokAdapter = scopedAdapter("grok", ["grok.com"], /^\/(?:chat(?:\/|$)|$)/,
   ['[data-message-author-role="assistant"]', '[data-role="assistant"]', '[data-testid="assistant-message"]']);
@@ -239,23 +270,32 @@ export const xAdapter = scopedAdapter("x", ["x.com"], /^\/[^/]+\/(?:status|artic
 
 export const adapters: ProviderAdapter[] = [chatgptAdapter, claudeAdapter, geminiAdapter, perplexityAdapter, notebookAdapter, grokAdapter, substackAdapter, xAdapter];
 
+const PROVIDER_HOSTS = ["chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com", "perplexity.ai", "notebook.google.com",
+  "notebooklm.google.com", "grok.com", "substack.com", "x.com"];
+
+/** Sites that can show an answer later in the same tab, whatever is open now. */
+export function isProviderSite(url: string): boolean {
+  try { const parsed = new URL(url); return PROVIDER_HOSTS.some(name => host(parsed, name)); } catch { return false; }
+}
+
 export function adapterFor(url: string): ProviderAdapter | null {
   let u: URL;
   try { u = new URL(url); } catch { return null; }
   return adapters.find((a) => { try { return a.matches(u); } catch { return false; } }) ?? null;
 }
 
-/** Fallback chain: nearest-to-viewport-center -> latest -> null. */
+/**
+ * The answer that fills most of the window. The nearest centre is not enough:
+ * the last lines of the previous answer can sit closer to the middle than the
+ * centre of the long one being read.
+ */
 export function pickResponse(responses: HTMLElement[]): HTMLElement | null {
-  if (!responses.length) return null;
-  const cy = window.innerHeight / 2;
   let best: HTMLElement | null = null;
-  let bestD = Infinity;
+  let bestVisible = 0;
   for (const el of responses) {
-    const r = el.getBoundingClientRect();
-    if (r.bottom < 0 || r.top > window.innerHeight) continue;
-    const d = Math.abs((r.top + r.bottom) / 2 - cy);
-    if (d < bestD) { bestD = d; best = el; }
+    const box = el.getBoundingClientRect();
+    const visible = Math.min(box.bottom, window.innerHeight) - Math.max(box.top, 0);
+    if (visible > 0 && visible >= bestVisible) { bestVisible = visible; best = el; }
   }
   return best ?? responses[responses.length - 1] ?? null;
 }

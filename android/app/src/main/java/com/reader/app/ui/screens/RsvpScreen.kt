@@ -41,18 +41,20 @@ fun RsvpScreen(
   startIndex: Int,
   onWpm: (Int) -> Unit,
   onExit: (SemanticCursor) -> Unit,
+  /** The place reached so far, whenever the words stop. */
+  onPosition: (SemanticCursor) -> Unit = {},
 ) {
   val c = readerColors(settings.background)
   val font = fontFor(settings.font)
-  // Speed-reading sessions are the most focus-hungry surface: no lock screen.
+  // No lock screen while words are running; paused, the screen may go dark as usual.
   val keepAwakeContext = androidx.compose.ui.platform.LocalContext.current
-  androidx.compose.runtime.DisposableEffect(Unit) {
+  var playing by rememberSaveable { mutableStateOf(false) }
+  androidx.compose.runtime.DisposableEffect(playing) {
     val window = (keepAwakeContext as? android.app.Activity)?.window
-    window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    if (playing) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
   }
   var index by rememberSaveable { mutableStateOf(startIndex.coerceIn(0, (tokens.size - 1).coerceAtLeast(0))) }
-  var playing by rememberSaveable { mutableStateOf(false) }
   var wpm by rememberSaveable { mutableStateOf(settings.rsvpWpm) }
   BackHandler { onExit(cursorOf(tokens, index)) }
   val token = tokens.getOrNull(index)
@@ -61,6 +63,12 @@ fun RsvpScreen(
     val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) playing = false }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  // Android may close a paused app without asking; the place is stored before that.
+  var touched by remember { mutableStateOf(false) }
+  LaunchedEffect(playing) {
+    if (playing) touched = true else if (touched) onPosition(cursorOf(tokens, index))
   }
 
   // Monotonic scheduler: absolute deadlines, no drift accumulation.
@@ -137,7 +145,7 @@ fun RsvpScreen(
           }
           Text("$wpm WPM · ~${remainingMins}m left", fontFamily = ReaderFonts.Ui, color = c.secondary)
           Slider(
-            value = wpm.toFloat(), onValueChange = { wpm = it.toInt(); onWpm(wpm) },
+            value = wpm.toFloat(), onValueChange = { wpm = it.toInt() }, onValueChangeFinished = { onWpm(wpm) },
             valueRange = 100f..1200f, steps = 43,
             modifier = Modifier.padding(horizontal = 48.dp),
             colors = SliderDefaults.colors(thumbColor = c.text, activeTrackColor = c.text, inactiveTrackColor = c.divider),

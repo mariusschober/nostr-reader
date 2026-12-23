@@ -11,6 +11,18 @@ function load(rel: string): string {
 }
 
 describe("generic extraction", () => {
+  it("shows a wiki gallery as pictures with one caption each, and no headings without their notes", async () => {
+    const words = "The painter spent whole nights at his desk, looking for the vanishing point, and his wife called him to bed in vain. ".repeat(6);
+    const page = `<html><head><title>Paolo the Painter</title></head><body><article><h1>Paolo the Painter</h1><p>${words}</p>
+      <ul class="gallery"><li class="gallerybox"><div class="thumb"><span typeof="mw:File"><a href="/wiki/File:A.jpg" title="A battle"><img src="/a.jpg" alt="A battle"></a></span></div><div class="gallerytext">A battle, tempera</div></li></ul>
+      <h2>Works</h2><p>${words}</p><h2>Notes and references</h2><h3>Notes</h3><h3>References</h3><h2>Sources</h2><p>${words}</p></article></body></html>`;
+    const dom = new JSDOM(page, { url: "https://wiki.example.org/wiki/Paolo" });
+    const { markdown } = await extractGeneric(dom.window.document, "https://wiki.example.org/wiki/Paolo");
+    expect(markdown).toContain("![A battle](https://wiki.example.org/a.jpg)\n\n*A battle, tempera*");
+    expect(markdown.match(/A battle, tempera/g)).toHaveLength(1);
+    expect(markdown.match(/^#+ .*$/gm)?.slice(1)).toEqual(["## Works", "## Sources"]);
+  });
+
   it("keeps article, drops nav/ads/footer/comments", async () => {
     const dom = new JSDOM(load("generic/article-noise.html"), { url: "https://example.com/a" });
     const doc = await extractGeneric(dom.window.document, "https://example.com/a");
@@ -128,5 +140,52 @@ describe("structured response capture", () => {
     expect(adapterFor("https://chatgpt.com.attacker.example/")).toBeNull();
     expect(adapterFor("https://notclaude.ai/")).toBeNull();
     expect(adapterFor("not a URL")).toBeNull();
+  });
+});
+
+it("raises numbers and drops characters nobody can see", async () => {
+  const { raiseNumbers, dropInvisible } = await import("../src/extraction/normalize.js");
+  const box = document.createElement("div");
+  box.innerHTML = "x<sup>2</sup> H<sub>2</sub>O 4<sup>th</sup> <a href='#1'>note</a><sup><a href='#2'>12</a></sup> <code>a<sup>2</sup></code>";
+  raiseNumbers(box);
+  expect(box.textContent).toBe("x² H₂O 4th note¹² a2");
+  expect(dropInvisible("Donau\u00addampf\ufeff\u0007\tx\n")).toBe("Donaudampf\tx\n");
+});
+
+describe("post titles", () => {
+  it("say who wrote what, without the site and the links", async () => {
+    const { postTitle } = await import("../src/providers/adapters.js");
+    expect(postTitle('(3) Ada Lovelace on X: "Notes on the engine https://t.co/abc" / X')).toBe("Ada Lovelace: Notes on the engine");
+    expect(postTitle('Ada on X: "https://t.co/abc" / X')).toBe("Ada");
+    expect(postTitle(`Ada on X: "${"word ".repeat(40)}" / X`)).toMatch(/^Ada: (word ?){10,18}…$/);
+    expect(postTitle("A long article / X")).toBe("A long article");
+  });
+});
+
+describe("a post on X", () => {
+  it("is the one whose address is open, not a reply that links back to it", async () => {
+    const { xAdapter } = await import("../src/providers/adapters.js");
+    const post = (name: string, id: number, words: string) => `<article data-testid="tweet"><a href="/${name}/status/${id}"><time>1 h</time></a>
+      <div data-testid="tweetText">${words}</div></article>`;
+    const { document } = new JSDOM(`<body>${post("ada", 1, "What comes before") + post("ada", 2, "The post itself") +
+      post("bob", 3, 'See <a href="https://x.com/ada/status/2">x.com/ada/status/2</a> again')}</body>`, { url: "https://x.com/ada/status/2" }).window;
+    expect(xAdapter.findAssistantResponses(document).map(el => el.textContent)).toEqual(["The post itself"]);
+  });
+});
+
+describe("picture addresses", () => {
+  it("are those the page would have loaded, at a width a phone can use", async () => {
+    const { choosePictures } = await import("../src/extraction/normalize.js");
+    const chosen = (html: string) => {
+      const { document } = new JSDOM(`<body>${html}</body>`).window;
+      choosePictures(document.body);
+      return document.querySelector("img")!.getAttribute("src");
+    };
+    expect(chosen('<img src="a.jpg">')).toBe("a.jpg");
+    expect(chosen('<img src="data:image/gif;base64,R0" data-src="real.jpg">')).toBe("real.jpg");
+    expect(chosen('<img src="s.jpg" srcset="s.jpg 320w, m.jpg 1024w, l.jpg 4000w">')).toBe("m.jpg");
+    expect(chosen('<img src="s.jpg" srcset="https://c.example/w_424,c_limit/x.png 424w, https://c.example/w_848,c_limit/x.png 848w">')).toBe("https://c.example/w_848,c_limit/x.png");
+    expect(chosen('<picture><source srcset="big.webp 1200w"><img src="/img/placeholder.gif"></picture>')).toBe("big.webp");
+    expect(chosen('<img src="/spacer.gif"><noscript><img src="real.png?a=1&amp;b=2"></noscript>')).toBe("real.png?a=1&b=2");
   });
 });

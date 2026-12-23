@@ -14,7 +14,7 @@ import okhttp3.Request
 
 /**
  * Bounded article HTTP fetch. Single document request only:
- * - no subresource fetches (images, scripts, CSS are never requested),
+ * - no scripts, styles or frames; pictures of the finished article separately, if the reader allows them,
  * - no cookie jar, no Authorization header, no credential import,
  * - default TLS hostname verification (never disabled),
  * - manual redirect handling so every hop is structurally + DNS validated.
@@ -22,6 +22,8 @@ import okhttp3.Request
 class CaptureFetcher(
   private val http: CaptureHttp = OkHttpCaptureHttp(),
   private val resolver: CaptureUrlPolicy.AddressResolver = CaptureUrlPolicy.productionResolver,
+  private val mimes: Set<String> = ALLOWED_MIME,
+  private val maxBytes: Int = MAX_EXPANDED_BYTES,
 ) {
   data class FetchedPage(
     val finalUrl: String,
@@ -41,7 +43,24 @@ class CaptureFetcher(
     const val MAX_EXPANDED_BYTES = 2 * 1024 * 1024
     /** Whole redirect-chain cap: every hop's body counts, redirects included. */
     const val MAX_CHAIN_BYTES = 8 * 1024 * 1024
+    /** The host was found, but nothing speaks a trustworthy https there. */
+    private val NO_SECURE_ANSWER = setOf("connection_refused_retryable", "tls_retryable")
+    /** One picture before it is made small. */
+    const val MAX_PICTURE_BYTES = 10 * 1024 * 1024
+    val PICTURE_MIME = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/avif")
+
+    /** The same rules for a picture of a page this phone saved: no cookies, no referrer, public https addresses only. */
+    fun forPictures() = CaptureFetcher(OkHttpCaptureHttp(accept = "image/avif,image/webp,image/*;q=0.8", maxBytes = MAX_PICTURE_BYTES),
+      mimes = PICTURE_MIME, maxBytes = MAX_PICTURE_BYTES)
     val ALLOWED_MIME = setOf("text/html", "application/xhtml+xml")
+  }
+
+  private fun insecureOnly() = CaptureException("insecure_only",
+    "This site only offers an unencrypted connection, which Reader does not use")
+
+  private fun secure(uri: URI): URI {
+    val port = if (uri.port == 80 || uri.port < 0) "" else ":${uri.port}"
+    return URI("https://${uri.host}$port${uri.rawPath.orEmpty()}${uri.rawQuery?.let { "?$it" }.orEmpty()}")
   }
 
   suspend fun fetch(originalUrl: String): FetchedPage {
@@ -56,13 +75,19 @@ class CaptureFetcher(
     } catch (e: IllegalArgumentException) {
       throw CaptureException("prohibited_destination", e.message ?: "This link destination is not supported")
     } catch (e: CaptureException) { throw e }
-    var current = startUri
+    // Reader never sends a request in the clear. A link that says http is asked for over https.
+    var insecureLink = startUri.scheme.equals("http", true)
+    var current = if (insecureLink) secure(startUri) else startUri
     var redirects = 0
     var chainBytes = 0L
     while (true) {
-      val response = http.get(current.toString(), TOTAL_TIMEOUT_SECS)
+      val response = try { http.get(current.toString(), TOTAL_TIMEOUT_SECS) }
+        catch (e: CaptureException) {
+          if (insecureLink && e.code in NO_SECURE_ANSWER) throw insecureOnly()
+          throw e
+        }
       chainBytes += response.body.size
-      if (chainBytes > MAX_CHAIN_BYTES) {
+      if (chainBytes > maxOf(MAX_CHAIN_BYTES, maxBytes + 1024 * 1024)) {
         throw CaptureException("body_too_large", "This page's redirect chain is too large to capture")
       }
       if (response.isRedirect) {
@@ -71,9 +96,14 @@ class CaptureFetcher(
         }
         val location = response.header("Location")
           ?: throw CaptureException("bad_redirect", "This page has a broken redirect")
+        val next = runCatching { current.resolve(CaptureUrlPolicy.encode(location.trim())) }.getOrNull()
+        insecureLink = next?.scheme.equals("http", true)
+        val target = if (insecureLink) secure(next!!) else null
+        // The secure address sends us back to the open one: there is no secure page.
+        if (target == current) throw insecureOnly()
         current = try {
-          CaptureUrlPolicy.validateRedirect(current, location, resolver) { target ->
-            http.checkRoute(target)
+          CaptureUrlPolicy.validateRedirect(current, target?.toString() ?: location, resolver) {
+            http.checkRoute(it)
           }
         } catch (e: IllegalArgumentException) {
           throw CaptureException("prohibited_destination", e.message ?: "This redirect is not supported")
@@ -85,8 +115,10 @@ class CaptureFetcher(
         throw CaptureException("bad_redirect", "This page has a broken redirect")
       }
       when {
-        response.code == 401 || response.code == 403 ->
+        response.code == 401 ->
           throw CaptureException("access_denied", "This page needs a login or subscription; Reader does not bypass access controls")
+        response.code == 403 ->
+          throw CaptureException("site_refused", "This site refused Reader")
         response.code == 404 ->
           throw CaptureException("not_found", "This page was not found (404)")
         response.code == 429 ->
@@ -98,10 +130,10 @@ class CaptureFetcher(
       }
       val contentType = response.header("Content-Type") ?: ""
       val mime = contentType.substringBefore(';').trim().lowercase()
-      if (mime !in ALLOWED_MIME) {
+      if (mime !in mimes) {
         throw CaptureException("unsupported_mime", "This link is a ${mime.ifBlank { "non-article" }} file, not an article page")
       }
-      val expanded = response.bodyBytes(MAX_COMPRESSED_BYTES, MAX_EXPANDED_BYTES, response.header("Content-Encoding"))
+      val expanded = response.bodyBytes(maxOf(MAX_COMPRESSED_BYTES, maxBytes), maxBytes, response.header("Content-Encoding"))
       if (expanded.isEmpty()) throw CaptureException("empty_page", "This page has no readable content")
       // Final destination re-validation (defense in depth; DNS may have
       // changed between the pre-check and connect — the socket guard fails
@@ -166,6 +198,8 @@ interface CaptureHttp {
 
 class OkHttpCaptureHttp(
   dns: Dns = CaptureDns(),
+  private val accept: String = "text/html,application/xhtml+xml",
+  private val maxBytes: Int = CaptureFetcher.MAX_EXPANDED_BYTES,
 ) : CaptureHttp {
   override fun checkRoute(uri: URI) {
     try { PublicNetworkRoute.requireDirect(uri) }
@@ -192,8 +226,8 @@ class OkHttpCaptureHttp(
       checkRoute(URI(url))
       val request = Request.Builder()
         .url(url)
-        .header("User-Agent", "Reader/0.9 (Android article capture)")
-        .header("Accept", "text/html,application/xhtml+xml")
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", accept)
         .header("Accept-Encoding", "gzip")
         .get()
         .build()
@@ -208,6 +242,13 @@ class OkHttpCaptureHttp(
             throw CaptureException("timeout_retryable", "Fetching this page timed out; try again later", retryable = true)
           } catch (e: java.net.UnknownHostException) {
             throw CaptureException("dns_retryable", "Could not resolve this link; check connection and retry", retryable = true)
+          } catch (e: javax.net.ssl.SSLException) {
+            throw CaptureException("tls_retryable", "This site’s secure connection could not be verified", retryable = true)
+          } catch (e: java.net.ConnectException) {
+            // No route means no network; "refused" means that the server itself said no.
+            val refused = generateSequence<Throwable>(e) { it.cause }.any { "refused" in it.message.orEmpty().lowercase() }
+            throw CaptureException(if (refused) "connection_refused_retryable" else "network_retryable",
+              "This site did not accept the connection", retryable = true)
           } catch (e: java.io.IOException) {
             throw CaptureException("network_retryable", "Network error while fetching; try again later", retryable = true)
           }
@@ -230,7 +271,7 @@ class OkHttpCaptureHttp(
       for (name in response.headers.names()) put(name, response.headers[name] ?: "")
     }
     val declared = response.header("Content-Length")?.trim()?.toLongOrNull()
-    if (declared != null && declared > CaptureFetcher.MAX_EXPANDED_BYTES) {
+    if (declared != null && declared > maxBytes) {
       throw CaptureException("body_too_large", "This page is too large to capture")
     }
     val raw = try {
@@ -243,7 +284,7 @@ class OkHttpCaptureHttp(
         val n = source.read(buf)
         if (n < 0) break
         total += n
-        if (total > CaptureFetcher.MAX_EXPANDED_BYTES) {
+        if (total > maxBytes) {
           throw CaptureException("body_too_large", "This page is too large to capture")
         }
         out.write(buf, 0, n)
@@ -258,6 +299,11 @@ class OkHttpCaptureHttp(
       throw CaptureException("network_retryable", "Network error while fetching; try again later", retryable = true)
     }
     return CaptureHttp.Response(code, headers, raw)
+  }
+
+  private companion object {
+    /** The usual shape, because many sites refuse anything else, and Reader's own name at the end. */
+    const val USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 Reader/0.9"
   }
 
   private object NoCookies : okhttp3.CookieJar {

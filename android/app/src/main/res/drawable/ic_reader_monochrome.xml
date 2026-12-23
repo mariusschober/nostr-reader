@@ -1,5 +1,7 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1645" android:viewportHeight="1645">
-  <group android:translateX="200.5" android:translateY="197">
-    <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M269 132H975V1119L622 876L269 1119V132Z M873 255L902 314L638 454L612 392L873 255Z M361 412H574L600 473H361V412Z M361,519h522v59h-522z M361,624h522v59h-522z M361,729h522v59h-522z" />
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by scripts/build-reader-icons.py from logo.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1786" android:viewportHeight="1786">
+  <group android:translateX="381" android:translateY="381">
+    <path android:fillColor="#FFFFFF" android:pathData="M800 184Q812 185.5 812 198V762Q812 769.84 808.24 772.66Q805.28 774.88 800 774C662 740 552 772 512 870C472 772 362 740 224 774Q218.72 774.88 215.76 772.66Q212 769.84 212 762V198Q212 185.5 224 184C362 150 472 182 512 280C552 182 662 150 800 184ZM592.78 410.58C582.35 374.65 549.41 349.95 512 350C474.59 349.95 441.65 374.65 431.22 410.58C420.79 446.51 435.38 485.01 467 505L446 652Q444.99 658.07 447.56 661.07Q450.07 664 456 664H506V814L512 836L518 814V664H568Q573.93 664 576.44 661.07Q579.01 658.07 578 652L557 505C588.62 485.01 603.21 446.51 592.78 410.58Z" />
   </group>
 </vector>

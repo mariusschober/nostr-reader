@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.reader.app.data.*
 import com.reader.app.ui.Triage
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -54,7 +55,7 @@ class ReaderUxFoundationsInstrumentedTest {
       db.labels().assignNorm("b", "Practice", 1)
       val long = db.labels().idForNormalized("long reads")!!
       val practice = db.labels().idForNormalized("practice")!!
-      suspend fun ids(r: LibrarySearchRequest) = LibrarySearch(db).observe(r).first().rows.map { it.documentId }.toSet()
+      suspend fun ids(r: LibrarySearchRequest) = LibrarySearch(db).observe(r).debounce(500).first().rows.map { it.documentId }.toSet()
       assertEquals(setOf("a", "b"), ids(LibrarySearchRequest("\"quiet reading\" habit")))
       assertEquals(setOf("b"), ids(LibrarySearchRequest("\"quiet reading\"", titlesOnly = true)))
       assertEquals(setOf("b"), ids(LibrarySearchRequest("\"quiet reading\"", shelf = Triage.INBOX)))

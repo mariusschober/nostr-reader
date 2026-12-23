@@ -52,11 +52,12 @@ class TransferManagerInstrumentedTest {
     GZIPOutputStream(output).use { it.write(input) }
   }.toByteArray().also { it[9] = 3 }
 
-  private fun fixture(senderKey: ByteArray, receiverKey: ByteArray, salt: String = "01", textSalt: String = salt, text: String? = null): Fixture {
-    val canonical = ReaderCore.canonicalize(text ?: "# Transfer $textSalt\n\nOut-of-order chunks remain authenticated.\n")
+  private fun fixture(senderKey: ByteArray, receiverKey: ByteArray, salt: String = "01", textSalt: String = salt, text: String? = null,
+    documentId: String? = null, wordCount: Int? = null, publishedAt: Long? = null): Fixture {
+    val canonical = text ?: ReaderCore.canonicalize("# Transfer $textSalt\n\nOut-of-order chunks remain authenticated.\n")
     val plain = canonical.toByteArray(Charsets.UTF_8)
     val compressed = gzip(plain)
-    val documentId = ReaderCore.documentId(canonical)
+    val documentId = documentId ?: ReaderCore.documentId(canonical)
     val compressedHash = ReaderCore.sha256Hex(compressed)
     val transferId = salt.padStart(32, '0').takeLast(32)
     val senderPubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(senderKey))
@@ -88,7 +89,8 @@ class TransferManagerInstrumentedTest {
       put("capturedAt", now)
       put("mime", "text/markdown")
       put("compression", "gzip")
-      put("wordCount", ReaderCore.wordCount(canonical))
+      put("wordCount", wordCount ?: ReaderCore.wordCount(canonical))
+      publishedAt?.let { put("publishedAt", it) }
       put("uncompressedBytes", plain.size)
       put("compressedBytes", compressed.size)
       put("compressedSha256", compressedHash)
@@ -424,5 +426,65 @@ class TransferManagerInstrumentedTest {
     try { manager.ingestForSync(wrap(malformed, sender, receiver), "channel", pubkey, receiver); fail("string number must reject") }
     catch (_: IllegalArgumentException) {}
     assertEquals(0, db.chunks().stagedTransferCount())
+  }
+
+  private suspend fun deliver(f: Fixture, sender: ByteArray, receiver: ByteArray): TransferManager.Intake? {
+    val pubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(sender))
+    var last: TransferManager.Intake? = null
+    for (payload in f.chunks + f.manifest) last = manager.ingestForSync(wrap(payload, sender, receiver), "channel", pubkey, receiver)
+    return last
+  }
+
+  /** Texts that Chrome sent and the phone refused for ever, because it cleaned or counted them differently. */
+  @Test fun textThatThisPhoneWouldCleanDifferentlyStillArrives() = runBlocking {
+    val sender = Secp256k1.randomPrivateKey()
+    val receiver = Secp256k1.randomPrivateKey()
+    val texts = listOf(
+      "Rmlyc3QgcGFyYWdyYXBoLgoKClNlY29uZCBwYXJhZ3JhcGguCg==",
+      "Rmlyc3QgcGFyYWdyYXBoLgoKU2Vjb25kIHBhcmFncmFwaC4K",
+      "Rmlyc3Tvu79wYXJhZ3JhcGggaGVyZS4K",
+      "2LXYr9ixINin2YTZg9iq2KfYqCDZgdmKINi52KfZhSDZotmg2aLZpC4g2KvZhSDYqtmP2LHYrNmFLgo=",
+      "4KWnLiDgpKrgpLngpLLgpL4KCuClqC4g4KSm4KWC4KS44KSw4KS+Cg==",
+      "T25lLgoKVHdvLgo=",
+    ).map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+    texts.forEachIndexed { index, text ->
+      val f = fixture(sender, receiver, "a$index", text = text, wordCount = 99, publishedAt = 1_700_000_000)
+      assertEquals(text, "stored", deliver(f, sender, receiver)?.status)
+      val stored = db.documents().byId(f.documentId)!!
+      assertEquals(text, stored.canonicalMarkdown)
+      assertEquals(ReaderCore.effectiveWords(text), stored.wordCount)
+      assertEquals(1_700_000_000_000, stored.publishedAt)
+    }
+  }
+
+  @Test fun brokenTransferIsRefusedOnceAndReported() = runBlocking {
+    val sender = Secp256k1.randomPrivateKey()
+    val receiver = Secp256k1.randomPrivateKey()
+    val f = fixture(sender, receiver, "b1", documentId = "ab".repeat(32))
+    val pubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(sender))
+    val transferId = f.manifest["transferId"]!!.jsonPrimitive.content
+    assertEquals("rejected", deliver(f, sender, receiver)?.status)
+    assertNull(db.documents().byId(f.documentId))
+    assertEquals(0L, db.chunks().stagedBytes())
+    val intent = db.ackIntents().byTransfer("channel", transferId)!!
+    assertEquals("rejected", intent.status)
+    // The same pieces again are not staged again, and never turn into "delivered".
+    assertEquals("rejected", manager.ingestForSync(wrap(f.manifest, sender, receiver), "channel", pubkey, receiver)?.status)
+    assertEquals(0L, db.chunks().stagedBytes())
+    assertEquals("rejected", db.ackIntents().byTransfer("channel", transferId)!!.status)
+  }
+
+  @Test fun articleSavedAgainReturnsToTheInbox() = runBlocking {
+    val sender = Secp256k1.randomPrivateKey()
+    val receiver = Secp256k1.randomPrivateKey()
+    val f = fixture(sender, receiver, "c1")
+    deliver(f, sender, receiver)
+    val hourAgo = System.currentTimeMillis() - 3_600_000
+    db.documents().update(db.documents().byId(f.documentId)!!.copy(list = "archived", updatedAt = hourAgo))
+    // A late copy of the first transfer changes nothing; saving the page again does.
+    deliver(f, sender, receiver)
+    assertEquals("archived", db.documents().byId(f.documentId)!!.list)
+    assertEquals("duplicate", deliver(fixture(sender, receiver, "c2", "c1"), sender, receiver)?.status)
+    assertEquals("inbox", db.documents().byId(f.documentId)!!.list)
   }
 }

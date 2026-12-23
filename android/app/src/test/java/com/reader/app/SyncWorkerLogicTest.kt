@@ -41,4 +41,10 @@ class SyncWorkerLogicTest {
     assertEquals("pending_response", pairingResponseState(0))
     assertEquals("awaiting_ack", pairingResponseState(1))
   }
+
+  @Test fun periodicSyncNeverBacksOff() {
+    assertEquals(androidx.work.ListenableWorker.Result.success(), com.reader.app.sync.SyncWorker.workResult(periodic = true, retry = true, attempt = 0))
+    assertEquals(androidx.work.ListenableWorker.Result.retry(), com.reader.app.sync.SyncWorker.workResult(periodic = false, retry = true, attempt = 2))
+    assertEquals(androidx.work.ListenableWorker.Result.success(), com.reader.app.sync.SyncWorker.workResult(periodic = false, retry = true, attempt = 7))
+  }
 }

@@ -31,7 +31,7 @@ data class ReviewCandidate(val id: String, val important: Boolean)
 data class HighlightMark(
   val id: String, val documentId: String, val color: String, val createdAt: Long,
   val startBlockId: String, val startOffset: Int, val endBlockId: String, val endOffset: Int,
-  val projectionVersion: Int,
+  val projectionVersion: Int, val quote: String,
 )
 
 /** Review JSON is split into small rows too; a 10,000-quote session stays readable. */
@@ -59,7 +59,7 @@ interface HighlightDao {
   @Query("SELECT id FROM highlights WHERE documentId = :documentId")
   suspend fun idsForDocument(documentId: String): List<String>
 
-  @Query("SELECT id, documentId, color, createdAt, startBlockId, startOffset, endBlockId, endOffset, projectionVersion FROM highlights WHERE documentId = :id ORDER BY createdAt, id")
+  @Query("SELECT id, documentId, color, createdAt, startBlockId, startOffset, endBlockId, endOffset, projectionVersion, quote FROM highlights WHERE documentId = :id ORDER BY createdAt, id")
   fun observeMarks(id: String): Flow<List<HighlightMark>>
 
   @Query("SELECT * FROM highlights WHERE id = :id")
@@ -95,6 +95,9 @@ interface ReviewDao {
 
 @Dao
 interface SyncHealthDao {
+  /** When the last piece of an article that is still incomplete came in, millis; null when none is. */
+  @Query("SELECT MAX(at) FROM (SELECT MAX(receivedAt) AS at FROM incoming_chunks UNION ALL SELECT MAX(receivedAt) FROM incoming_manifests)")
+  suspend fun lastStagedAt(): Long?
   @Query("SELECT COUNT(*) FROM incoming_manifests") suspend fun pendingTransfers(): Int
   @Query("SELECT COUNT(*) FROM ack_intents WHERE completedAt IS NULL AND failedAt IS NULL") suspend fun pendingReceipts(): Int
   @Query("SELECT * FROM sync_health WHERE id = 1") fun observe(): Flow<SyncHealthEntity?>

@@ -13,6 +13,7 @@ import com.reader.app.nostr.Secp256k1
 import com.reader.app.nostr.StrictJson
 import com.reader.app.nostr.ValidatedPairingRequest
 import com.reader.app.nostr.WRAP_KIND
+import com.reader.app.security.ChannelKeyLostException
 import com.reader.app.security.KeystoreWrap
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.CancellationException
@@ -178,6 +179,7 @@ class PairingCoordinator(
       }
       keys.sealChannelKey(channelId, channelSeckey)
       withContext(Dispatchers.IO) {
+        if (request.fromPhone) db.links().putPeer(com.reader.app.data.PeerEntity(channelId, kind = "android"))
         db.channels().updatePairingState(
           id = channelId,
           state = "pending_response",
@@ -232,7 +234,8 @@ class PairingCoordinator(
     val request = restoredRequest(channel)
     val relays = relayList(channel)
     withContext(Dispatchers.IO) { relayClient.validateRelayAddresses(relays) }
-    val channelSeckey = keys.openChannelKey(channelId) ?: run {
+    // A key store that does not answer this time throws, and the next attempt tries again.
+    val channelSeckey = try { keys.openChannelKey(channelId) } catch (_: ChannelKeyLostException) { null } ?: run {
       cancelLocked(channelId, "CHANNEL_KEY_UNAVAILABLE")
       return false
     }
@@ -375,7 +378,8 @@ class PairingCoordinator(
     // A one-time worker that wakes before nextAttemptAt must remain retryable.
     // Returning success here used to hand ownership back to the 30-minute
     // periodic worker, which is later than the pairing transcript's lifetime.
-    withContext(Dispatchers.IO) { db.channels().pendingPairings().isNotEmpty() }
+    val inviting = PhoneInvite(appContext, db, keys).processDue()
+    withContext(Dispatchers.IO) { db.channels().pendingPairings().isNotEmpty() } || inviting
   }
 
   suspend fun cancel(channelId: String, reason: String = "PAIRING_CANCELLED") =
@@ -392,16 +396,8 @@ class PairingCoordinator(
     private val pairingMutex = Mutex()
 
     fun scheduleNow(context: Context) {
-      val request = androidx.work.OneTimeWorkRequestBuilder<SyncWorker>()
-        .setConstraints(
-          androidx.work.Constraints.Builder()
-            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
-            .build(),
-        )
-        .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-        .build()
       androidx.work.WorkManager.getInstance(context)
-        .enqueueUniqueWork("reader-sync-now", androidx.work.ExistingWorkPolicy.REPLACE, request)
+        .enqueueUniqueWork("reader-sync-now", androidx.work.ExistingWorkPolicy.REPLACE, SyncWorker.oneTime())
     }
   }
 }

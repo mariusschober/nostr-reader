@@ -70,7 +70,7 @@
   </details>
   <section>
     <h3>Site access</h3>
-    <p>Enable inline Reader buttons only on sites you choose. Toolbar capture works on the current tab when you click Reader.</p>
+    <p>Enable inline Reader buttons only on sites you choose. Toolbar capture works on the current tab when you click Reader. Pictures travel with an article where their server allows it; some servers allow it only with the last button.</p>
     <div id="siteAccess"></div><p id="siteAccessMessage" role="status"></p>
   </section>
   <section>
@@ -87,18 +87,19 @@
   <script type="module">
     const providerSites = [
       ["ChatGPT", ["https://chatgpt.com/*", "https://chat.openai.com/*"]],
-      ["Google Notebook (preview)", ["https://notebook.google.com/*"]],
+      ["Google Notebook (preview)", ["https://notebook.google.com/*", "https://notebooklm.google.com/*"]],
       ["Grok (preview)", ["https://grok.com/*"]],
       ["Substack detail (preview)", ["https://substack.com/*"]],
       ["X detail (preview)", ["https://x.com/*"]],
       ["Claude", ["https://claude.ai/*"]],
       ["Gemini", ["https://gemini.google.com/*"]],
       ["Perplexity", ["https://www.perplexity.ai/*", "https://perplexity.ai/*"]],
+      ["pictures from every server", ["https://*/*"]],
     ];
     for (const [name, origins] of providerSites) {
       const button = document.createElement("button");
       button.type = "button"; button.style.margin = "4px";
-      async function refreshSite() { button.textContent = (await chrome.permissions.contains({origins}) ? "Disable " : "Enable ") + name; }
+      async function refreshSite() { button.textContent = ((await chrome.permissions.getAll()).origins?.includes(origins[0]) ? "Disable " : "Enable ") + name; }
       void refreshSite();
       button.addEventListener("click", () => {
         // Call request synchronously from the user gesture so Chrome can prompt.
@@ -106,7 +107,7 @@
         const operation = disabling ? chrome.permissions.remove({origins}) : chrome.permissions.request({origins});
         void operation.then(async granted => {
           await refreshSite();
-          document.getElementById("siteAccessMessage").textContent = disabling ? "Access removed. Reload open pages to remove existing buttons." : granted ? "Enabled. Reload the site to show Reader buttons." : "Access was not granted. Toolbar capture remains available.";
+          document.getElementById("siteAccessMessage").textContent = disabling ? "Access removed. Reload open pages to remove existing buttons." : granted ? name.startsWith("pictures") ? "Enabled. Pictures that a server hides from other sites are now sent too." : "Enabled. Reload the site to show Reader buttons." : "Access was not granted. Toolbar capture remains available.";
         }).catch(() => { document.getElementById("siteAccessMessage").textContent = "Couldn’t update site access."; });
       });
       document.getElementById("siteAccess").append(button);
@@ -178,7 +179,7 @@
       for (const item of status.recent ?? []) {
         const row = document.createElement("section");
         const title = document.createElement("strong"); title.textContent = item.title;
-        const detail = document.createElement("p"); detail.textContent = `${item.state} · ${new Date(item.time * 1000).toLocaleString()}${item.error ? " · " + item.error : ""}`;
+        const detail = document.createElement("p"); detail.textContent = `${item.known ?? item.state} · ${new Date(item.time * 1000).toLocaleString()}${item.error ? " · " + item.error : ""}`;
         row.append(title, detail);
         if (item.state !== "delivered") for (const [action, label] of [[item.state === "failed" ? "resend" : "retry", item.state === "failed" ? "Resend" : "Retry"], ["export", "Export text"], ["discard", "Discard"]]) {
           const button = document.createElement("button"); button.textContent = label; button.type = "button";
@@ -305,6 +306,13 @@
     const refreshVisible = () => {
       if (document.visibilityState === "visible") void refresh().catch(error => deliveryMessage(String(error), true));
     };
+    // Another tab or the phone changed something: show it without a reload.
+    let refreshTimer;
+    chrome.storage.onChanged.addListener((_changes, area) => {
+      if (area !== "local") return;
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(refreshVisible, 300);
+    });
     window.addEventListener("focus", refreshVisible);
     document.addEventListener("visibilitychange", refreshVisible);
     try { await refresh(); } catch (error) { deliveryMessage(String(error), true); }

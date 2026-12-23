@@ -35,6 +35,7 @@ class TtsMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
       Player.COMMAND_GET_MEDIA_ITEMS_METADATA,
     ).build()
 
+  private var last: TtsPlaybackState? = null
   private var documentId: String? = null
   private var title: String = ""
   private var url: String? = null
@@ -45,6 +46,10 @@ class TtsMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
 
   /** Push the narrator's compact state into the player surface. */
   fun update(state: TtsPlaybackState) {
+    // Every spoken word brings a new position. The lock screen shows none of it.
+    val shown = state.copy(cursor = null, index = 0, total = 0)
+    if (shown == last) return
+    last = shown
     documentId = state.documentId
     title = state.sourceTitle
     url = state.sourceUrl
@@ -117,6 +122,7 @@ class TtsMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
   }
 
   override fun handleRelease(): ListenableFuture<*> {
+    last = null
     documentId = null
     playbackState = Player.STATE_IDLE
     playWhenReady = false

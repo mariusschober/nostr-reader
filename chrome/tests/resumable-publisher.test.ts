@@ -24,14 +24,15 @@ it("a delivered/discarded item cannot be resurrected by a delayed publisher", as
   });
   expect(writes).toBe(0);
 });
-it("stale accepted coverage is retransmitted; fresh coverage is reused", async () => {
+it("a relay that accepted a piece never gets it again; only the manifest goes out once a day", async () => {
   const sends: string[] = [];
-  await publishFragments({ snapshot: { relays: ["a", "b"], payloadCount: 1,
-    progress: { "0": { a: { state: "OK_TRUE", at: 0 }, b: { state: "OK_TRUE", at: 999_999 } } } },
-    now: () => 1_000_000, current: async () => true,
-    send: async (_i, r) => { sends.push(r); return { state: "OK_TRUE", at: 1_000_000 }; }, checkpoint: async () => true,
+  await publishFragments({ snapshot: { relays: ["a", "b"], payloadCount: 2, progress: {
+    "0": { a: { state: "OK_TRUE", at: 0 }, b: { state: "OK_TRUE", at: 1_000_000 } },
+    "1": { a: { state: "OK_TRUE", at: 0 }, b: { state: "OK_TRUE", at: 0 } } } },
+    now: () => 24 * 3_600_000 + 1, current: async () => true,
+    send: async (i, r) => { sends.push(`${i}${r}`); return { state: "OK_TRUE", at: 1 }; }, checkpoint: async () => true,
   });
-  expect(sends).toEqual(["a"]);
+  expect(sends).toEqual(["0a"]);
 });
 
 it("healthy relays finish all fragments while a redundant relay is still waiting on its manifest", async () => {

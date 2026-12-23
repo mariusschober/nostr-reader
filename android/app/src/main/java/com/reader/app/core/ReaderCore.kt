@@ -15,21 +15,39 @@ object ReaderCore {
   const val MAX_TITLE_LEN = 500
   const val MAX_URL_LEN = 2000
 
+  /**
+   * What PROTOCOL.md counts as white space. Kotlin's own `isWhitespace` depends on the Android
+   * version, and every runtime has a slightly different idea, so the list is spelled out.
+   */
+  private fun isLineSpace(char: Char): Boolean = when (char) {
+    in '\t'..'\r', in '\u001C'..' ', '\u00A0', '\u1680', '\u180E', in '\u2000'..'\u200A',
+    '\u2028', '\u2029', '\u202F', '\u205F', '\u3000',
+    -> true
+    else -> false
+  }
+
+  /** What separates two words: the same list without the control characters and U+180E. */
+  private fun isWordSpace(char: Char): Boolean = when (char) {
+    '\u000B', '\u001C', '\u001D', '\u001E', '\u001F', '\u180E' -> false
+    else -> isLineSpace(char)
+  }
+
   fun canonicalize(input: String): String {
     val nfc = Normalizer.normalize(input, Normalizer.Form.NFC)
     val lf = nfc.replace("\r\n", "\n").replace('\r', '\n')
-    return buildString {
+    return buildString(lf.length + 1) {
       var pendingBlanks = 0
       for (line in lf.lineSequence()) {
-        val trimmed = line.trimEnd()
-        if (trimmed.isBlank()) {
+        var end = line.length
+        while (end > 0 && isLineSpace(line[end - 1])) end--
+        if (end == 0) {
           if (isNotEmpty()) pendingBlanks = minOf(2, pendingBlanks + 1)
         } else {
           if (isNotEmpty()) {
             append('\n')
             repeat(pendingBlanks) { append('\n') }
           }
-          append(trimmed)
+          append(line, 0, end)
           pendingBlanks = 0
         }
       }
@@ -37,15 +55,26 @@ object ReaderCore {
     }
   }
 
-  fun escapePlainText(input: String): String {
-    val specials = setOf('\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '!', '|', '>')
-    return buildString {
-      for (ch in input) {
-        if (ch in specials) append('\\')
-        append(ch)
-      }
-    }
-  }
+  // Characters that Markdown reads as markup. "<" and "&" matter as much as "*": without them
+  // "List<String>" was shown as "List".
+  private val markup = Regex("""[\\`*\[\]~]|_(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])_|<(?=[A-Za-z!/?])|&(?=#?[A-Za-z0-9]{1,32};)""")
+  private val lineMark = Regex("""^(?:#{1,6}(?=[ \t]|$)|>|[+-](?=[ \t]|$)|-(?=-)|=+[ \t]*$)""", RegexOption.MULTILINE)
+  private val lineNumber = Regex("""^([0-9]{1,9})([.)])(?=[ \t]|$)""", RegexOption.MULTILINE)
+  private val lineIndent = Regex("""^[ \t]+""", RegexOption.MULTILINE)
+
+  /** Text inside a line that must be shown exactly as written. */
+  fun escapeInline(text: String): String = markup.replace(text) { "\\" + it.value }
+
+  /** What would start a heading, quote, list, underline or rule at the start of a line. */
+  fun escapeLineStart(text: String): String = text
+    .replace(lineMark) { "\\" + it.value }
+    .replace(lineNumber) { it.groupValues[1] + "\\" + it.groupValues[2] }
+
+  /**
+   * Lines of plain text as Markdown that shows exactly them; their indentation would be taken for
+   * code. Mirrors `escapePlainText` in core.ts, pinned by text-v2.json.
+   */
+  fun escapePlainText(input: String): String = escapeLineStart(escapeInline(input.replace(lineIndent, "")))
 
   fun sha256Hex(bytes: ByteArray): String {
     val d = MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -58,34 +87,48 @@ object ReaderCore {
   /** Rolling sync window. NEVER last-sync (NIP-59 randomized past timestamps). */
   fun syncSince(nowSecs: Long): Long = nowSecs - SYNC_WINDOW_DAYS * 86400L
 
-  private val wordToken = java.util.regex.Pattern.compile("\\S+")
-  private val numberedMarker = java.util.regex.Pattern.compile("\\d+[.)]")
-
-  /** Count protocol words without copying the tokens or allocating matchers per word. */
+  /**
+   * Count the words of a canonical text. A display hint, never a reason to refuse an article.
+   * One pass without regular expressions: `\\S` and `\\d` mean different things on Android and on
+   * a desktop JVM, and this runs over whole books.
+   */
   fun wordCount(canonical: String): Int {
-    val words = wordToken.matcher("")
-    val numbered = numberedMarker.matcher("")
     var inFence = false
     var count = 0
-    for (line in canonical.lineSequence()) {
-      val text = line.trim()
-      if (text.startsWith("```")) {
+    var lineStart = 0
+    while (lineStart < canonical.length) {
+      val newline = canonical.indexOf('\n', lineStart).let { if (it < 0) canonical.length else it }
+      var at = lineStart
+      var end = newline
+      while (at < end && isLineSpace(canonical[at])) at++
+      while (end > at && isLineSpace(canonical[end - 1])) end--
+      if (end - at >= 3 && canonical.startsWith("```", at)) {
         inFence = !inFence
-        continue
+      } else if (!inFence) {
+        while (at < end) {
+          val start = at
+          while (at < end && !isWordSpace(canonical[at])) at++
+          if (at > start && isWord(canonical, start, at)) count++
+          while (at < end && isWordSpace(canonical[at])) at++
+        }
       }
-      if (inFence || text.isEmpty()) continue
-      words.reset(text)
-      while (words.find()) {
-        val start = words.start()
-        val end = words.end()
-        val first = text[start]
-        if (first == 'h' && (text.startsWith("http://", start) || text.startsWith("https://", start))) continue
-        if (first in "-*+>" && (start until end).all { text[it] in "-*+>" }) continue
-        if ((text[end - 1] == '.' || text[end - 1] == ')') && numbered.reset(text).region(start, end).matches()) continue
-        count++
-      }
+      lineStart = newline + 1
     }
     return count
+  }
+
+  /** Bare links and the markers of lists and quotes are not words. */
+  private fun isWord(text: String, start: Int, end: Int): Boolean {
+    if (text.startsWith("http://", start) || text.startsWith("https://", start)) return false
+    if ((start until end).all { text[it] in "-*+>" }) return false
+    if (end - start < 2 || (text[end - 1] != '.' && text[end - 1] != ')')) return true
+    var at = start
+    while (at < end - 1) {
+      val code = text.codePointAt(at)
+      if (!Character.isDigit(code)) return true
+      at += Character.charCount(code)
+    }
+    return false
   }
 
   /**

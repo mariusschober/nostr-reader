@@ -1,0 +1,427 @@
+{
+ "nowMillis": 1766450001000,
+ "relays": [
+  "wss://relay-a.example",
+  "wss://relay-b.example"
+ ],
+ "hello": {
+  "protocol": "reader/3",
+  "type": "hello",
+  "device": "0123456789abcdef",
+  "name": "Pixel 8",
+  "kind": "android",
+  "version": "0.9.1",
+  "can": [
+   "pictures-1",
+   "avif",
+   "state-1",
+   "future-9"
+  ],
+  "at": 1766450000000
+ },
+ "badHello": [
+  {
+   "path": [
+    "device"
+   ],
+   "value": "x"
+  },
+  {
+   "path": [
+    "kind"
+   ],
+   "value": "fridge"
+  },
+  {
+   "path": [
+    "can"
+   ],
+   "value": [
+    "Not A Word"
+   ]
+  },
+  {
+   "path": [
+    "at"
+   ],
+   "value": 1766540001000
+  },
+  {
+   "path": [
+    "name"
+   ],
+   "value": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+  },
+  {
+   "path": [
+    "extra"
+   ],
+   "value": 1
+  }
+ ],
+ "pictures": {
+  "protocol": "reader/3",
+  "type": "pictures",
+  "documentId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "packId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "author": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "relays": [
+   "wss://relay-a.example"
+  ],
+  "slices": 2,
+  "blob": {
+   "protocol": "reader-blossom/1",
+   "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "keyHex": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+   "nonceHex": "ffffffffffffffffffffffff",
+   "mime": "application/x-reader-pictures",
+   "ciphertextBytes": 50016,
+   "plaintextBytes": 50000
+  },
+  "items": [
+   {
+    "src": "11111111111111111111111111111111",
+    "mime": "image/avif",
+    "width": 960,
+    "height": 640,
+    "offset": 0,
+    "bytes": 20000
+   },
+   {
+    "src": "22222222222222222222222222222222",
+    "mime": "image/webp",
+    "width": 300,
+    "height": 200,
+    "offset": 20000,
+    "bytes": 30000
+   }
+  ],
+  "createdAt": 1766450000,
+  "expiresAt": 1767054800
+ },
+ "badPictures": [
+  {
+   "path": [
+    "relays"
+   ],
+   "value": [
+    "wss://stranger.example"
+   ]
+  },
+  {
+   "path": [
+    "relays"
+   ],
+   "value": []
+  },
+  {
+   "path": [
+    "slices"
+   ],
+   "value": 3
+  },
+  {
+   "path": [
+    "blob",
+    "ciphertextBytes"
+   ],
+   "value": 50015
+  },
+  {
+   "path": [
+    "blob",
+    "mime"
+   ],
+   "value": "image/png"
+  },
+  {
+   "path": [
+    "blob",
+    "url"
+   ],
+   "value": "https://x.example"
+  },
+  {
+   "path": [
+    "items",
+    1,
+    "offset"
+   ],
+   "value": 19999
+  },
+  {
+   "path": [
+    "items",
+    1,
+    "src"
+   ],
+   "value": "11111111111111111111111111111111"
+  },
+  {
+   "path": [
+    "items",
+    0,
+    "mime"
+   ],
+   "value": "image/svg+xml"
+  },
+  {
+   "path": [
+    "items",
+    0,
+    "width"
+   ],
+   "value": 0
+  },
+  {
+   "path": [
+    "items"
+   ],
+   "value": []
+  },
+  {
+   "path": [
+    "expiresAt"
+   ],
+   "value": 1766450001
+  },
+  {
+   "path": [
+    "expiresAt"
+   ],
+   "value": 1767055500
+  },
+  {
+   "path": [
+    "packId"
+   ],
+   "value": "zz"
+  }
+ ],
+ "goodEntries": [
+  {
+   "kind": "article",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": {
+    "title": "An article",
+    "url": "https://example.org/a"
+   },
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "article",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": {
+    "title": "Pasted",
+    "url": null
+   },
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "later",
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "deleted",
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "progress",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": {
+    "share": 600,
+    "block": "b12",
+    "offset": 7
+   },
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "marks",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": 3,
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "label",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/lesen & denken",
+   "value": "Lesen & Denken",
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "label",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa//x",
+   "value": null,
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "highlight",
+   "id": "6f1c2f0e-1111-4222-8333-444455556666",
+   "value": null,
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  }
+ ],
+ "badEntries": [
+  {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "trash",
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "progress",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": {
+    "share": 1001,
+    "block": "b",
+    "offset": 0
+   },
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "progress",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": {
+    "share": 10
+   },
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "marks",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": -1,
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "article",
+   "id": "short",
+   "value": {
+    "title": "x",
+    "url": null
+   },
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "article",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": {
+    "title": "x",
+    "url": "javascript:alert(1)"
+   },
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "later-kind",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": 1,
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "inbox",
+   "at": 1766540000000,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "inbox",
+   "at": 5,
+   "by": "0123456789abcdef"
+  },
+  {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "inbox",
+   "at": 1766450000000,
+   "by": "me"
+  },
+  {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "inbox",
+   "at": 1766450000000,
+   "by": "0123456789abcdef",
+   "extra": 1
+  },
+  {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "inbox",
+   "at": 1766450000000
+  }
+ ],
+ "newer": [
+  [
+   {
+    "at": 2,
+    "by": "00"
+   },
+   {
+    "at": 1,
+    "by": "ff"
+   },
+   true
+  ],
+  [
+   {
+    "at": 1,
+    "by": "ff"
+   },
+   {
+    "at": 1,
+    "by": "00"
+   },
+   true
+  ],
+  [
+   {
+    "at": 1,
+    "by": "00"
+   },
+   {
+    "at": 1,
+    "by": "00"
+   },
+   false
+  ],
+  [
+   {
+    "at": 1,
+    "by": "ff"
+   },
+   {
+    "at": 2,
+    "by": "00"
+   },
+   false
+  ]
+ ],
+ "pictureAddresses": {
+  "markdown": "# T\n\n![a \\] b](https://e.org/1.png) and ![](<https://e.org/a(1).png>)\n\n![x]()\n\n```\n![no](https://e.org/code.png)\n```\n\n![again](https://e.org/1.png)\n",
+  "addresses": [
+   "https://e.org/1.png",
+   "https://e.org/a(1).png"
+  ]
+ }
+}

@@ -2,14 +2,14 @@ import "./site-access.js";
 // Service worker: key ownership, outbox, pairing, quorum send, E2E ACK listen.
 // Private keys never leave this scope. State is durable (storage.local +
 // IndexedDB) because MV3 workers are suspended at will.
-import { publishFragments } from "./resumable-publisher.js";
-import { scanHistory, type ScanState } from "../nostr/history-scan.js";
+import { MANIFEST_REFRESH_MILLIS, publishFragments } from "./resumable-publisher.js";
+import { scanHistory, scanStart, type ScanState } from "../nostr/history-scan.js";
 import { DurableAlarms } from "./durable-alarms.js";
 import { CAPTURE_FEEDBACK_TEXT, type CaptureFeedbackRoute, type CaptureFeedbackState } from "../protocol/capture-feedback.js";
 import { SimplePool } from "nostr-tools/pool";
 import { getPublicKey } from "nostr-tools/pure";
 import {
-  READER_PROTOCOL, escapePlainText, canonicalize, documentId, sha256HexBytes, MAX_EXPANDED_BYTES, wordCount, syncSince, checkLimits,
+  CHUNK_BYTES, READER_PROTOCOL, escapePlainText, canonicalize, documentId, sha256HexBytes, MAX_EXPANDED_BYTES, wordCount, syncSince, checkLimits,
 } from "../protocol/core.js";
 import { deterministicGzip, decodeReaderGzip } from "../protocol/codec.js";
 import {
@@ -30,6 +30,7 @@ import {
   validatePairComplete,
   validatePairResponse,
 } from "../protocol/pairing.js";
+import { articleDetails } from "../protocol/details.js";
 import { manifestIdentity, validateEndpointAck } from "../protocol/messages.js";
 import {
   configuredRelays,
@@ -50,7 +51,7 @@ import {
   type PairingLifecycleState,
 } from "../protocol/pairing-session.js";
 import {
-  deliveryCeilingReason,
+  deliveryCeilingReason, deliveryErrorText,
   summarizeDeliveryStates,
 } from "../protocol/delivery-state.js";
 import { KeyedSerialExecutor, SerialExecutor } from "../protocol/serial-executor.js";
@@ -60,10 +61,16 @@ import {
   isValidXOnlyPubkey,
 } from "../protocol/device-binding.js";
 
+import { readSelection } from "../extraction/selection.js";
 import {
   STRICT_CAPTURE_ID, captureRecord, insertCapture, outboxAll, outboxChunks, outboxGet, outboxPut,
-  pruneCaptureIds, retainedCaptures, settleTransfer, type CaptureIdStatus, type OutboxItem,
+  pruneCaptureIds, replaceTransfer, retainedCaptures, settleTransfer, type CaptureIdStatus, type OutboxItem,
 } from "./outbox.js";
+
+import { READER_3, validateHello, validateState, type Hello, type PicturesMessage } from "../protocol/reader3.js";
+import { applyState, describeKnown, forgetLibrary, knownArticle } from "./companion.js";
+import { NEW_VERSION_ALARM, reloadIfNewer, watchFolder } from "./new-version.js";
+import { closeWorkshopWhenIdle, picturesDueAt, preparePictures, sendDuePictures, sendingPictures, workshopBusy } from "./pictures.js";
 
 interface PairingSession {
   request: PairingRequestV2;
@@ -97,6 +104,35 @@ let transportEpoch = 0;
 const durableAlarms = new DurableAlarms(chrome.alarms);
 let retryRecovery: Promise<void> | null = null;
 
+const PICTURES_ALARM = "reader-pictures";
+const DEVICE_ID_KEY = "readerDeviceId";
+const PEER_KEY = "readerPeer";
+const HELLO_SENT_KEY = "readerHelloSent";
+const DAY_MILLIS = 86_400_000;
+/** The phone's reading state is a hint, not a delivery: once an hour is often enough. */
+const STATE_CHECK_MILLIS = 60 * 60_000;
+
+const ACK_CHECKS_KEY = "readerAckChecks";
+const SEEN_RECEIPTS_KEY = "readerSeenReceipts";
+
+/** 30 seconds at first, because a phone in use answers at once; then twice as long each time, up to 15 minutes. */
+function ackWaitMillis(checks: unknown): number {
+  const count = Number.isSafeInteger(checks) ? Math.min(5, Math.max(0, Number(checks))) : 0;
+  return Math.min(15 * 60_000, 30_000 * 2 ** count);
+}
+
+/** Someone is looking, or something new is on its way: check for receipts at short intervals again. */
+async function hurryAckChecks(): Promise<void> {
+  await chrome.storage.local.set({ [ACK_CHECKS_KEY]: 0 });
+}
+
+/** Articles a receipt can still come for. */
+async function waitingFor(channelPubkey: string) {
+  const now = Date.now() / 1000;
+  return (await outboxAll()).filter(item => item.status !== "failed" && item.expiresAt > now &&
+    item.manifest["recipientChannelPubkey"] === channelPubkey);
+}
+
 async function restoreWorkAlarms(): Promise<void> {
   await durableAlarms.reconcile(RETRY_ALARM, async () => {
     const items = (await outboxAll()).filter(item => item.status !== "failed");
@@ -107,13 +143,17 @@ async function restoreWorkAlarms(): Promise<void> {
     const paired = await loadPairedChannelState();
     if (!paired) return undefined;
     const now = Date.now();
-    const items = (await outboxAll()).filter(item => item.expiresAt * 1000 > now &&
-      item.manifest["recipientChannelPubkey"] === paired.channelPubkey);
-    if (!items.length) return undefined;
-    const last = (await chrome.storage.local.get("readerLastReceive"))["readerLastReceive"]?.checkedAt;
+    const items = await waitingFor(paired.channelPubkey);
+    const stored = await chrome.storage.local.get(["readerLastReceive", ACK_CHECKS_KEY]);
+    const last = stored["readerLastReceive"]?.checkedAt;
+    if (!items.length) {
+      if (!(await peerHello(paired.channelPubkey))?.can.includes("state-1")) return undefined;
+      return (typeof last === "number" ? Math.min(now, last) : now) + STATE_CHECK_MILLIS;
+    }
     const checkedAt = typeof last === "number" && Number.isFinite(last) ? last : Math.min(...items.map(item => item.createdAt * 1000));
-    return Math.min(now, checkedAt) + 30_000;
+    return Math.min(now, checkedAt) + ackWaitMillis(stored[ACK_CHECKS_KEY]);
   });
+  await durableAlarms.reconcile(PICTURES_ALARM, picturesDueAt);
   await durableAlarms.reconcile(PAIRING_ALARM, async () => {
     const sessions = (await loadPairingSessions()).filter(session => isActivePairingState(session.state));
     if (!sessions.length) return undefined;
@@ -224,6 +264,7 @@ void lockDownKeyStorage().catch(() => undefined);
 
 interface DeliveryReceipt {
   transferId: string;
+  documentId?: string;
   title?: string;
   deliveredAt: number;
 }
@@ -236,8 +277,8 @@ function normalizeReceipts(raw: unknown, nowSecs: number): DeliveryReceipt[] {
     typeof (item as DeliveryReceipt).transferId === "string" &&
     Number.isSafeInteger((item as DeliveryReceipt).deliveredAt) &&
     (item as DeliveryReceipt).deliveredAt >= cutoff
-  )).slice(-1000).map(({ transferId, deliveredAt, title }) => ({
-    transferId, deliveredAt, ...(typeof title === "string" ? { title: title.slice(0, 500) } : {}),
+  )).slice(-1000).map(({ transferId, documentId, deliveredAt, title }) => ({
+    transferId, deliveredAt, ...(typeof documentId === "string" ? { documentId } : {}), ...(typeof title === "string" ? { title: title.slice(0, 500) } : {}),
   }));
 }
 
@@ -260,7 +301,7 @@ async function recordDelivered(transferId: string, deliveredAt: number): Promise
   await receiptOperations.run(async () => {
     const receipts = (await loadDeliveryReceipts(deliveredAt)).filter((item) => item.transferId !== transferId);
     const deliveredItem = await outboxGet(transferId);
-    receipts.push({ transferId, deliveredAt, title: deliveredItem?.title.slice(0, 500) });
+    receipts.push({ transferId, documentId: deliveredItem?.documentId, deliveredAt, title: deliveredItem?.title.slice(0, 500) });
     await chrome.storage.local.set({ [DELIVERY_RECEIPTS_KEY]: receipts.slice(-1000) });
   });
 
@@ -294,11 +335,86 @@ async function existingCapture(captureId: string): Promise<CaptureResult | undef
   throw new Error("Capture history is incomplete. Check Recent sends before saving again.");
 }
 
+// ---- The other device: what it understands, and what it says about the library ----
+async function peerHello(channelPubkey: string): Promise<Hello | undefined> {
+  const peer = (await chrome.storage.local.get(PEER_KEY))[PEER_KEY];
+  return peer?.channelPubkey === channelPubkey ? peer.hello : undefined;
+}
+
+async function deviceId(): Promise<string> {
+  return identityOperations.run(async () => {
+    const stored = (await chrome.storage.local.get(DEVICE_ID_KEY))[DEVICE_ID_KEY];
+    if (typeof stored === "string" && /^[0-9a-f]{16}$/.test(stored)) return stored;
+    const created = randomHex(8);
+    await chrome.storage.local.set({ [DEVICE_ID_KEY]: created });
+    return created;
+  });
+}
+
+/** Once a day at most, and at once after an update or a new connection. */
+async function sayHello(): Promise<void> {
+  const paired = await loadPairedChannelState();
+  if (!paired) return;
+  const version = chrome.runtime.getManifest().version;
+  const now = Date.now();
+  const sent = (await chrome.storage.local.get(HELLO_SENT_KEY))[HELLO_SENT_KEY];
+  if (sent?.channelPubkey === paired.channelPubkey && sent.version === version && now - sent.at < DAY_MILLIS) return;
+  // Reserved before the network, so that two captures in a row say it once.
+  await chrome.storage.local.set({ [HELLO_SENT_KEY]: { channelPubkey: paired.channelPubkey, version, at: now } });
+  const { seckey } = await getDeviceKey();
+  const hello: Hello = { protocol: READER_3, type: "hello", device: await deviceId(), name: "Chrome", kind: "chrome", version, can: ["state-1"], at: now };
+  const accepted = await publishFreshPayload(paired.relays, seckey, paired.channelPubkey, hello, 7 * 86400);
+  if (accepted.length < RELAY_WRITE_QUORUM) await chrome.storage.local.remove(HELLO_SENT_KEY);
+}
+
+async function hearDevice(payload: Record<string, unknown>, channelPubkey: string): Promise<void> {
+  if (payload["type"] === "hello") {
+    const hello = validateHello(payload, Date.now());
+    const known = await peerHello(channelPubkey);
+    if (!known || known.at < hello.at) await chrome.storage.local.set({ [PEER_KEY]: { channelPubkey, hello } });
+    void sayHello().catch(() => undefined);
+    void deliverPictures(true).catch(() => undefined);
+  } else if (payload["type"] === "state") await applyState(validateState(payload, Date.now()));
+}
+
+async function deliverPictures(answered = false): Promise<void> {
+  try {
+    await sendDuePictures(async () => {
+      const paired = await loadPairedChannelState();
+      if (!paired || !(await peerHello(paired.channelPubkey))?.can.includes("pictures-1")) return undefined;
+      const { seckey } = await getDeviceKey();
+      return {
+        relays: paired.relays, seckey,
+        announce: async (message: PicturesMessage) => (await publishFreshPayload(paired.relays, seckey, paired.channelPubkey, message,
+          Math.max(1, message.expiresAt - Math.floor(Date.now() / 1000)))).length >= RELAY_WRITE_QUORUM,
+      };
+    }, answered);
+  } finally { await restoreWorkAlarms(); }
+}
+
+async function startPictures(documentId: string, markdown: string, tabId: number | undefined): Promise<void> {
+  const paired = await loadPairedChannelState();
+  const peer = paired && await peerHello(paired.channelPubkey);
+  // A phone that has said hello without pictures would never show them. An unknown one may yet.
+  if (!paired || (peer && !peer.can.includes("pictures-1"))) return;
+  await preparePictures(documentId, markdown, tabId, peer?.can.includes("avif") ?? false);
+}
+
 // ---- Send pipeline ----
-export async function queueCapture(raw: { title: string; markdown: string; sourceUrl?: string; sourceType?: string }, captureId = randomHex(16), feedbackRoute?: CaptureFeedbackRoute): Promise<CaptureResult> {
+export interface RawCapture {
+  title: string;
+  markdown: string;
+  sourceUrl?: string;
+  sourceType?: string;
+  siteName?: string;
+  author?: string;
+  publishedAt?: number;
+  language?: string;
+}
+
+export async function queueCapture(raw: RawCapture, captureId = randomHex(16), feedbackRoute?: CaptureFeedbackRoute): Promise<CaptureResult> {
   if (!raw || typeof raw.title !== "string" || typeof raw.markdown !== "string" || !raw.markdown.trim() ||
-      raw.markdown.length > 20 * 1024 * 1024 || raw.title.length > 500 ||
-      (raw.sourceUrl !== undefined && (typeof raw.sourceUrl !== "string" || raw.sourceUrl.length > 2000)) ||
+      raw.markdown.length > MAX_EXPANDED_BYTES || (raw.sourceUrl !== undefined && typeof raw.sourceUrl !== "string") ||
       !STRICT_CAPTURE_ID.test(captureId)) throw new Error("Invalid capture or content too large.");
   return captureOperations.run(async () => {
     const existing = await existingCapture(captureId);
@@ -306,7 +422,7 @@ export async function queueCapture(raw: { title: string; markdown: string; sourc
   });
 }
 
-async function queueCaptureInternal(raw: { title: string; markdown: string; sourceUrl?: string; sourceType?: string }, captureId: string, feedbackRoute?: CaptureFeedbackRoute): Promise<CaptureResult> {
+async function queueCaptureInternal(raw: RawCapture, captureId: string, feedbackRoute?: CaptureFeedbackRoute): Promise<CaptureResult> {
   const { seckey, pubkey } = await getDeviceKey();
   const canonical = canonicalize(raw.markdown);
   const canonicalBytes = new TextEncoder().encode(canonical);
@@ -321,11 +437,10 @@ async function queueCaptureInternal(raw: { title: string; markdown: string; sour
   const relays = paired?.relays ?? [...DEFAULT_RELAYS];
   const now = Math.floor(Date.now() / 1000);
   const expiresAt = now + 7 * 86400;
-  // Adaptive chunk target: size real frames later; start 24 KiB of gzip.
-  const SLICE = 24 * 1024;
+  const details = articleDetails(raw, now);
   const chunks: string[] = [];
-  for (let i = 0; i < gz.length; i += SLICE) chunks.push(b64(gz.subarray(i, i + SLICE)));
-  checkLimits({ compressedBytes: gz.length, expandedBytes: canonicalBytes.length, titleLen: raw.title.length, urlLen: (raw.sourceUrl ?? "").length, chunkCount: chunks.length });
+  for (let i = 0; i < gz.length; i += CHUNK_BYTES) chunks.push(b64(gz.subarray(i, i + CHUNK_BYTES)));
+  checkLimits({ compressedBytes: gz.length, expandedBytes: canonicalBytes.length, titleLen: details.title.length, urlLen: details.sourceUrl?.length ?? 0, chunkCount: chunks.length });
   const transferId = randomHex(16);
   const compressedSha256 = await sha256HexBytes(gz);
   const allowedSourceTypes = new Set(["web", "chatgpt", "claude", "gemini", "perplexity", "notebook", "grok", "substack", "x", "selection"]);
@@ -333,8 +448,7 @@ async function queueCaptureInternal(raw: { title: string; markdown: string; sour
   const manifest = {
     protocol: READER_PROTOCOL, type: "manifest", transferId, documentId: docId,
     manifestId: "", recipientChannelPubkey: channelPubkey ?? "",
-    title: raw.title.trim().slice(0, 500) || "Untitled", sourceType,
-    sourceUrl: (raw.sourceUrl ?? "").slice(0, 2000), capturedAt: now,
+    ...details, sourceType, capturedAt: now,
     mime: "text/markdown", compression: "gzip", wordCount: wordCount(canonical),
     uncompressedBytes: canonicalBytes.length,
     compressedBytes: gz.length,
@@ -356,7 +470,7 @@ async function queueCaptureInternal(raw: { title: string; markdown: string; sour
   const item: OutboxItem = {
     transferId,
     documentId: docId,
-    title: raw.title,
+    title: details.title,
     manifest,
     relays,
     createdAt: now,
@@ -376,7 +490,10 @@ async function queueCaptureInternal(raw: { title: string; markdown: string; sour
   void pruneCaptureIds().catch(() => undefined);
   void restoreWorkAlarms().catch(() => undefined);
   if (!channelPubkey) return { transferId, queued: true }; // unpaired: stays queued
+  await hurryAckChecks().catch(() => undefined);
   void publishTransfer(item.transferId, seckey, channelPubkey).catch(() => { /* alarm retries */ });
+  void sayHello().catch(() => undefined);
+  void startPictures(docId, canonical, feedbackRoute?.tabId).catch(() => undefined);
   return { transferId, queued: false };
 }
 
@@ -428,6 +545,40 @@ async function bindOutboxItem(
   }
   item.relays = validatePairedRelaySet(item.relays);
   if (!sameRelayOrder(item.relays, paired.relays)) throw new Error("bound transfer relay set changed");
+}
+
+/**
+ * Articles that waited for a phone which is no longer connected go to the one that is, as new
+ * transfers: identity, manifest and time limit belong to one connection and cannot be moved.
+ */
+async function rebindWaiting(): Promise<void> {
+  const paired = await loadPairedChannelState();
+  if (!paired) return;
+  for (const summary of await outboxAll()) {
+    const { manifest } = summary;
+    if (!manifest["manifestId"] || (summary.status === "failed" && !/^(?:queued|bound) transfer\b/.test(summary.lastError ?? ""))) continue;
+    if (manifest["recipientChannelPubkey"] === paired.channelPubkey && manifest["senderDevicePubkey"] === paired.devicePubkey &&
+      sameRelayOrder(summary.relays, paired.relays)) continue;
+    activePublicationStops.get(summary.transferId)?.();
+    await transferOperations.run(summary.transferId, async () => {
+      const old = await outboxGet(summary.transferId);
+      if (!old) return;
+      const now = Math.floor(Date.now() / 1000);
+      const transferId = randomHex(16);
+      const expiresAt = now + 7 * 86400;
+      const next = { ...old.manifest, transferId, capturedAt: now, expiresAt,
+        recipientChannelPubkey: paired.channelPubkey, senderDevicePubkey: paired.devicePubkey, manifestId: "" };
+      next.manifestId = await manifestIdentity({
+        transferId, documentId: old.documentId, compressedSha256: String(old.manifest["compressedSha256"]),
+        compressedBytes: Number(old.manifest["compressedBytes"]), chunkCount: Number(old.manifest["chunkCount"]),
+        senderDevicePubkey: paired.devicePubkey, recipientChannelPubkey: paired.channelPubkey, expiresAt,
+      });
+      const { fragmentProgress: _progress, lastError: _error, ...kept } = old;
+      await replaceTransfer(old.transferId, { ...kept, transferId, manifest: next, relays: [...paired.relays], createdAt: now, expiresAt,
+        status: "queued", attemptCount: 0, nextAttemptAt: now });
+    });
+  }
+  await hurryAckChecks();
 }
 
 async function publishTransfer(
@@ -506,6 +657,12 @@ async function publishTransfer(
           snapshot.relays.filter(relay => durable.fragmentProgress?.[String(i)]?.[relay]?.state === "OK_TRUE").length >= RELAY_WRITE_QUORUM).every(Boolean);
         durable.status = complete ? "awaiting_device" : durable.status;
         durable.lastError = complete ? undefined : "Relay quorum incomplete; captured content retained.";
+        // Every relay has everything: nothing to do before the manifest is due again.
+        const progress = durable.fragmentProgress ?? {};
+        if (snapshot.relays.every(relay => Array.from({ length: snapshot.chunks.length + 1 }, (_, i) => progress[String(i)]?.[relay]?.state).every(state => state === "OK_TRUE"))) {
+          const oldest = Math.min(...snapshot.relays.map(relay => progress["0"]![relay]!.at));
+          durable.nextAttemptAt = Math.max(durable.nextAttemptAt, Math.ceil((oldest + MANIFEST_REFRESH_MILLIS) / 1000));
+        }
         await outboxPut(durable);
       });
     } finally {
@@ -527,18 +684,23 @@ async function pollForAcksInternal(): Promise<void> {
   const devicePubkey = getPublicKey(seckey);
   const { channelPubkey, relays } = paired;
   const now = Math.floor(Date.now() / 1000);
+  const stored = (await chrome.storage.local.get(SEEN_RECEIPTS_KEY))[SEEN_RECEIPTS_KEY];
+  const seen = new Set<string>(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : []);
+  const alreadySeen = seen.size;
   const consume = async (events: Awaited<ReturnType<typeof queryPairingEvents>>) => {
   for (const event of events) {
+    if (seen.has(event.id)) continue; // six relays hold the same receipt
     let storageOperation = false;
     try {
       const envelope = await unwrapAndVerifyEnvelope({
         wrap: event,
         recipientSeckey: seckey,
         expectedSenderPubkey: channelPubkey,
-        expectedProtocols: [READER_PROTOCOL],
+        expectedProtocols: [READER_PROTOCOL, READER_3],
         nowSecs: now,
       });
-      if (envelope.payload["type"] !== "ack") continue;
+      if (envelope.payload["protocol"] === READER_3) { await hearDevice(envelope.payload, channelPubkey); seen.add(event.id); continue; }
+      if (envelope.payload["type"] !== "ack") { seen.add(event.id); continue; }
       const transferId = String(envelope.payload["transferId"] ?? "");
       storageOperation = true;
       await transferOperations.run(transferId, async () => {
@@ -575,13 +737,19 @@ async function pollForAcksInternal(): Promise<void> {
           void notifyCapture(item.feedbackRoute, "error", item.transferId);
         }
       });
+      seen.add(event.id);
     } catch (error) {
       if (storageOperation) throw error;
+      seen.add(event.id);
       // Hostile, expired, misbound, or unrelated events never mutate the outbox.
     }
   }
   };
-  await queryPairingEvents(relays, devicePubkey, syncSince(now), seckey, consume);
+  try {
+    await queryPairingEvents(relays, devicePubkey, syncSince(now), seckey, consume);
+  } finally {
+    if (seen.size !== alreadySeen) await chrome.storage.local.set({ [SEEN_RECEIPTS_KEY]: [...seen].slice(-1000) });
+  }
 }
 
 async function pollForAcks(): Promise<void> {
@@ -654,9 +822,10 @@ async function queryPairingEvents(
     const key = `readerScan:${recipientPubkey}:${url}`;
     try {
       const stored = (await chrome.storage.local.get(key))[key] as ScanState | undefined;
+      const nowSecs = Math.floor(Date.now() / 1000);
       const result = await scanHistory({
-        since, until: Math.floor(Date.now() / 1000) + 600, state: stored,
-        query: window => queryRelayWithAuth(pool, url, { kinds: [WRAP_KIND], "#p": [recipientPubkey], ...window }, recipientSeckey, 2500),
+        since: consume ? scanStart(since, stored, nowSecs) : since, until: nowSecs + 600, nowSecs, state: stored,
+        query: window => queryRelayWithAuth(pool, url, { kinds: [WRAP_KIND], "#p": [recipientPubkey], ...window }, recipientSeckey, consume ? 5000 : 2500),
         checkpoint: async state => { await chrome.storage.local.set({ [key]: state }); },
         consume,
         retainEvents: !consume,
@@ -884,6 +1053,8 @@ async function recoverPairingSessionsInternal(): Promise<void> {
       channelRelaySetDigest: winner.request.relaySetDigest,
       protocolVersion: 2,
     });
+    void sayHello().catch(() => undefined);
+    await rebindWaiting().catch(() => undefined);
     const items = await outboxAll().catch(() => []);
     const { seckey } = await getDeviceKey();
     for (const item of items) void publishTransfer(item.transferId, seckey, winner.androidChannelPubkey!).catch(() => undefined);
@@ -904,7 +1075,16 @@ async function recoverPairingSessions(): Promise<void> {
 async function startPairingInternal(): Promise<{ qr: PairingRequestV2; sessionId: string }> {
   let sessions = await loadPairingSessions();
   const active = sessions.filter((session) => isActivePairingState(session.state));
-  if (active.length >= MAX_PAIRING_SESSIONS) throw new Error("Two pairing codes are already active. Cancel or let one expire.");
+  if (active.length >= MAX_PAIRING_SESSIONS) {
+    // Opening the pairing page again means that the earlier code is no longer looked at. One that a
+    // phone has already answered is left alone.
+    const oldest = active.filter(session => session.state === "waiting_response")
+      .sort((a, b) => a.request.createdAt - b.request.createdAt)[0];
+    if (!oldest) throw new Error("Two phones are being connected right now. Wait a moment and try again.");
+    sessions = sessions.map(session => session === oldest
+      ? { ...stripPairingSecret(session), state: "superseded" as const, lastError: "A newer pairing code replaced this one." }
+      : session);
+  }
 
   const { pubkey } = await getDeviceKey();
   const pairingSeckey = randomSeckey();
@@ -987,7 +1167,7 @@ async function cancelPairing(sessionId: string): Promise<boolean> {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     const trustedPage = _sender.id === chrome.runtime.id &&
-      ["src/ui/options.html", "src/ui/pairing.html", "src/ui/popup.html"].some(path => _sender.url === chrome.runtime.getURL(path));
+      ["src/ui/options.html", "src/ui/pairing.html", "src/offscreen/pictures.html"].some(path => _sender.url === chrome.runtime.getURL(path));
     const captureRequest = msg?.kind === "reader-capture" || msg?.kind === "reader-delivery-receipt";
     if (!trustedPage && (!captureRequest || _sender.id !== chrome.runtime.id || !_sender.tab)) throw new Error("Untrusted extension request");
     if (msg?.kind === "reader-capture") {
@@ -995,8 +1175,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const route = _sender.tab?.id === undefined ? undefined : {
         captureId, tabId: _sender.tab.id, frameId: _sender.frameId ?? 0, documentId: _sender.documentId,
       };
+      // Asked before it is sent, or the answer would be about this very capture.
+      const known = msg.doc?.sourceType === "selection" ? undefined
+        : await knownArticle(undefined, typeof msg.doc?.sourceUrl === "string" ? msg.doc.sourceUrl : undefined).catch(() => undefined);
       const r = await queueCapture(msg.doc, captureId, route);
-      sendResponse({ ok: true, ...r });
+      sendResponse({ ok: true, ...r, ...(known ? { known: describeKnown(known) } : {}) });
+    } else if (msg?.kind === "reader-page-picture") {
+      if (!Number.isSafeInteger(msg.tabId) || typeof msg.address !== "string") throw new Error("Invalid picture request");
+      sendResponse(await chrome.tabs.sendMessage(msg.tabId, { kind: "reader-read-picture", address: msg.address }, { frameId: 0 }).catch(() => ({ ok: false })));
+    } else if (msg?.kind === "reader-pictures-ready") {
+      sendResponse({ ok: true });
+      await closeWorkshopWhenIdle().catch(() => undefined);
+      await deliverPictures();
     } else if (msg?.kind === "reader-delivery-receipt") {
       if (typeof msg.transferId !== "string" || !/^[0-9a-f]{32}$/.test(msg.transferId)) throw new Error("Invalid transfer identity");
       // Opaque transfer capability reveals only its local receipt bit, never
@@ -1030,10 +1220,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         relays: pairedRelays,
         pending: delivery.queued + delivery.relayAccepted + delivery.awaitingDevice,
         delivery,
-        recent: [
-          ...items.map(item => ({ transferId: item.transferId, title: item.title, sourceUrl: item.manifest.sourceUrl, state: item.status, time: item.createdAt, error: item.lastError })),
-          ...receipts.map(item => ({ transferId: item.transferId, title: item.title ?? "Delivered capture", state: "delivered", time: item.deliveredAt })),
-        ].sort((a, b) => b.time - a.time).slice(0, 100),
+        recent: await Promise.all([
+          ...items.map(item => ({ transferId: item.transferId, title: item.title, sourceUrl: item.manifest.sourceUrl, state: item.status, time: item.createdAt, error: deliveryErrorText(item.lastError) })),
+          ...receipts.map(item => ({ transferId: item.transferId, documentId: item.documentId, title: item.title ?? "Delivered capture", state: "delivered", time: item.deliveredAt })),
+        ].sort((a, b) => b.time - a.time).slice(0, 100).map(async ({ documentId, ...item }: { documentId?: string; state: string; time: number }) => {
+          const known = documentId ? await knownArticle(documentId, undefined).catch(() => undefined) : undefined;
+          return known ? { ...item, known: describeKnown(known) } : item;
+        })),
         defaultRelays: [...DEFAULT_RELAYS],
         customRelays,
         configuredRelays: nextRelays,
@@ -1050,7 +1243,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         });
         sendResponse({ ok: true });
       } else if (msg.action === "retry") {
-        if (item.status === "failed") throw new Error(item.lastError || "Repair the connection, then use Resend");
+        if (item.status === "failed") throw new Error(deliveryErrorText(item.lastError) || "Repair the connection, then use Resend");
         const paired = await loadPairedChannelState();
         if (!paired) throw new Error("Connect a device first");
         await pollForAcks().catch(() => undefined);
@@ -1073,7 +1266,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           // old transport. A crash between the two leaves duplicates, which
           // Android settles via documentId (duplicate ACK, single library
           // row) — safe duplication is preferred over losing the resend.
-          const result = await queueCapture({ title: item.title, markdown, sourceUrl: String(item.manifest.sourceUrl ?? ""), sourceType: String(item.manifest.sourceType ?? "web") });
+          const about = item.manifest as Partial<Record<"sourceUrl" | "sourceType" | "sourceName" | "author" | "language", string>> & { publishedAt?: number };
+          const result = await queueCapture({
+            title: item.title, markdown, sourceUrl: about.sourceUrl, sourceType: about.sourceType,
+            siteName: about.sourceName, author: about.author, publishedAt: about.publishedAt, language: about.language,
+          });
           await transferOperations.run(id, async () => {
             await settleTransfer(id, "discarded");
           });
@@ -1100,8 +1297,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           "Pairing cancelled by disconnect.",
         );
         await savePairingSessions(sessions);
-        await chrome.storage.local.remove([...PAIRED_CHANNEL_STORAGE_KEYS]);
+        await chrome.storage.local.remove([...PAIRED_CHANNEL_STORAGE_KEYS, PEER_KEY, HELLO_SENT_KEY]);
       });
+      await forgetLibrary().catch(() => undefined);
       sendResponse({ ok: true });
     } else if (msg?.kind === "reader-discard-failed") {
       const failed = (await outboxAll()).filter((item) => item.status === "failed");
@@ -1115,6 +1313,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     } else if (msg?.kind === "reader-check-acks") {
       // Read-only status refresh: query for authenticated device ACKs without
       // retransmitting article payloads.
+      await hurryAckChecks();
       await pollForAcks();
       sendResponse({ ok: true });
     } else if (msg?.kind === "reader-retry") {
@@ -1130,15 +1329,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         )));
       }
       sendResponse({ ok: true, retried: retryable.length });
-    }
+    } else throw new Error("Unknown Reader request");
   })().catch((e) => sendResponse({ ok: false, error: String(e).slice(0, 300) }));
   return true;
 });
 
 async function captureTab(tab: chrome.tabs.Tab): Promise<void> {
+  // The page itself, never an embedded frame that also has the content script:
+  // one click must save one article.
+  const page = { frameId: 0 };
   if (tab.id != null) {
     try {
-      await chrome.tabs.sendMessage(tab.id, { kind: "reader-capture-now" });
+      await chrome.tabs.sendMessage(tab.id, { kind: "reader-capture-now" }, page);
       return;
     } catch { /* fall through to scripting */ }
   }
@@ -1146,13 +1348,11 @@ async function captureTab(tab: chrome.tabs.Tab): Promise<void> {
     try {
       // Installing content.js mounts inline buttons. Preserve the owner's
       // selection before that DOM mutation can expand a select-all range.
-      const [selection] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id }, func: () => window.getSelection()?.toString() ?? "",
-      });
+      const [selection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readSelection });
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
       await chrome.tabs.sendMessage(tab.id, {
-        kind: "reader-capture-now", selectionSnapshot: selection?.result ?? "",
-      });
+        kind: "reader-capture-now", selectionSnapshot: selection?.result ?? { text: "", html: "" },
+      }, page);
     } catch {
       await chrome.action.setBadgeText({ text: "!", tabId: tab.id });
       await chrome.action.setTitle({ title: "Couldn’t save: this page restricts capture. Open a normal web page or select text.", tabId: tab.id });
@@ -1174,6 +1374,7 @@ async function resumeDueTransfers(): Promise<void> {
     await pollForAcks().catch(() => undefined);
     const paired = await loadPairedChannelState();
     if (!paired) return;
+    await rebindWaiting().catch(() => undefined);
     const { seckey } = await getDeviceKey();
     // Bounded owner; network operations never fan out over the whole library.
     for (const item of await outboxAll()) {
@@ -1185,20 +1386,31 @@ async function resumeDueTransfers(): Promise<void> {
   return retryRecovery;
 }
 
+/** Something saved in the last ten minutes still waits for a relay, or pictures are under way. What waits longer is kept on disk. */
+async function busySending(): Promise<boolean> {
+  const recent = Math.floor(Date.now() / 1000) - 600;
+  return sendingPictures() || await workshopBusy() ||
+    (await outboxAll()).some(item => item.status !== "failed" && item.status !== "awaiting_device" && item.createdAt > recent);
+}
+
 chrome.alarms.onAlarm.addListener(async (a) => {
   try {
     if (a.name === PAIRING_ALARM) await recoverPairingSessions();
     if (a.name === ACK_ALARM) {
+      const checks = (await chrome.storage.local.get(ACK_CHECKS_KEY))[ACK_CHECKS_KEY];
+      await chrome.storage.local.set({ [ACK_CHECKS_KEY]: Math.min(5, (Number.isSafeInteger(checks) ? checks : 0) + 1) });
       await pollForAcks();
-      if ((await outboxAll()).some(item => item.status !== "failed")) scheduleAckCheck();
     }
     if (a.name === RETRY_ALARM) await resumeDueTransfers();
+    if (a.name === PICTURES_ALARM) await deliverPictures();
+    if (a.name === NEW_VERSION_ALARM) await reloadIfNewer(busySending);
   } finally {
     await restoreWorkAlarms();
   }
 });
 // Evaluation/reload restores missing alarms from persisted work, without moving
 // existing deadlines. Startup also executes due work even with all UI closed.
+void watchFolder().catch(() => undefined);
 void trimStoredReceipts().then(cleanupDelivered).then(() => restoreWorkAlarms()).catch(() => undefined);
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -1236,19 +1448,32 @@ async function notifyCapture(route: CaptureFeedbackRoute | undefined, state: Cap
   } catch { return false; } // Closed/navigated pages must not affect delivery.
 }
 
-async function prepareSelectionFeedback(tabId: number | undefined, frameId: number, captureId: string): Promise<CaptureFeedbackRoute | undefined> {
-  if (tabId === undefined) return undefined;
+interface SelectionTarget { route?: CaptureFeedbackRoute; markdown?: string }
+
+const sameLetters = (a: string, b: string): boolean => {
+  const letters = (value: string) => value.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
+  return letters(a) === letters(b);
+};
+
+async function prepareSelection(tabId: number | undefined, frameId: number, captureId: string, selected: string): Promise<SelectionTarget> {
+  if (tabId === undefined) return {};
   try {
     // A context-menu invocation grants activeTab but does not load a content
     // script on generic articles. Install its idempotent listener before use.
     const [injected] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: ["content.js"] });
     const route = { tabId, frameId, captureId, documentId: injected?.documentId };
+    // Chrome flattens the menu's own copy of the selection to one line. Ask
+    // the page before the notice can enter the range, and use its answer only
+    // if it is the text that was clicked.
+    const read = await chrome.tabs.sendMessage(tabId, { kind: "reader-read-selection" }, feedbackTarget(route)).catch(() => undefined);
+    const markdown = typeof read?.markdown === "string" && read.markdown.trim() && sameLetters(String(read.text ?? ""), selected)
+      ? read.markdown as string : undefined;
     await chrome.tabs.sendMessage(tabId, { kind: "reader-feedback-begin", captureId }, feedbackTarget(route));
-    return route;
+    return { route, markdown };
   } catch {
     // Cross-origin frames may not be injectable with activeTab. The capture is
     // still the exact selected text; use the visible main page for its notice.
-    return frameId === 0 ? undefined : prepareSelectionFeedback(tabId, 0, captureId);
+    return frameId === 0 ? {} : { route: (await prepareSelection(tabId, 0, captureId, selected)).route };
   }
 }
 
@@ -1258,9 +1483,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!info.selectionText.trim()) return;
   const captureId = randomHex(16);
   await captureBadge(tab?.id, CAPTURE_FEEDBACK_TEXT.saving, "…").catch(() => undefined);
-  const route = await prepareSelectionFeedback(tab?.id, info.frameId ?? 0, captureId);
+  const { route, markdown } = await prepareSelection(tab?.id, info.frameId ?? 0, captureId, info.selectionText);
   try {
-    const result = await queueCapture({ title: "Selection", markdown: escapePlainText(info.selectionText.trim()) + "\n", sourceUrl: info.frameUrl ?? info.pageUrl, sourceType: "selection" }, captureId, route);
+    const result = await queueCapture({
+      title: tab?.title?.trim() || "Selection",
+      markdown: markdown ?? escapePlainText(info.selectionText.trim()) + "\n",
+      sourceUrl: info.frameUrl ?? info.pageUrl, sourceType: "selection",
+    }, captureId, route);
     const state = result.queued ? "unpaired" : "waiting";
     const shown = await notifyCapture(route, state, result.transferId);
     await captureBadge(tab?.id, CAPTURE_FEEDBACK_TEXT[state], shown ? "" : "✓").catch(() => undefined);

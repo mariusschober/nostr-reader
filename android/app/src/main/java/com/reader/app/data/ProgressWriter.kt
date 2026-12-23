@@ -19,7 +19,9 @@ class ProgressWriter(private val db: ReaderDb) {
   init {
     scope.launch {
       for (signal in signals) {
-        delay(450)
+        // Wait until the scrolling rests, but not forever.
+        val until = System.currentTimeMillis() + LONGEST_WAIT
+        while (System.currentTimeMillis() < until && withTimeoutOrNull(REST) { signals.receive() } != null) Unit
         try { flush() } catch (error: CancellationException) { throw error }
         catch (_: Exception) { /* Kept pending; the next gesture/lifecycle checkpoint retries. */ }
       }
@@ -32,6 +34,11 @@ class ProgressWriter(private val db: ReaderDb) {
       pending[cursor.documentId] = Pending(cursor.copy(charOffset = cursor.charOffset.coerceAtLeast(0)), fraction.coerceIn(0f, 1f), ++sequence)
     }
     signals.trySend(Unit)
+  }
+
+  private companion object {
+    const val REST = 700L
+    const val LONGEST_WAIT = 10_000L
   }
 
   suspend fun discard(id: String): Unit = writing.withLock {

@@ -112,7 +112,6 @@ object Nip44 {
     val maxRaw = 1 + 32 + 6 + calcPaddedLen(MAX_PLAINTEXT) + 32
     val maxB64 = 4 * ((maxRaw + 2) / 3)
     require(payloadB64.length in 132..maxB64 && payloadB64.length % 4 == 0) { "bad payload length" }
-    require(payloadB64.matches(Regex("^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"))) { "bad base64" }
     val payload = try {
       Base64.getDecoder().decode(payloadB64)
     } catch (e: Exception) {

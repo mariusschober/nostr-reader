@@ -39,4 +39,23 @@ class HtmlMarkdownTest {
     assertFalse(paragraph.inlines.any { it is Inline.Emphasis || it is Inline.Link })
     assertEquals("one\n  two\n```", blocks.filterIsInstance<ArticleBlock.CodeBlock>().single().code.trimEnd())
   }
+
+  private fun plain(html: String) = ArticleParser.readableText(ArticleParser.parse(HtmlMarkdown.convert(html))).trim()
+
+  @Test fun invisibleCharactersAreDroppedAndNumbersRaised() {
+    assertEquals("Donaudampf x² H₂O", plain("<p>Donau\u00addampf\ufeff x<sup>2</sup> H<sub>2</sub>O\u0007</p>"))
+    assertEquals("the 4th word", plain("<p>the 4<sup>th</sup> word</p>"))
+  }
+  @Test fun unknownTagsInPlainTextAreTextAndBreaksAreLines() {
+    fun text(markdown: String) = ArticleParser.readableText(ArticleParser.parse(markdown)).trim()
+    assertEquals("Use List<String> here", text("Use List<String> here"))
+    assertEquals("one\ntwo", text("one<br>two"))
+    assertEquals("plain", text("<span class=\"x\">plain</span>"))
+    val table = ArticleParser.parse("| A | B |\n|---|---|\n| one<br>two | x |").filterIsInstance<ArticleBlock.Table>().single()
+    assertEquals("one\ntwo", table.rows.single().first())
+  }
+  @Test fun codeLosesLineNumbersAndKeepsItsLanguage() {
+    val md = HtmlMarkdown.convert("<pre><code class='language-kotlin'><span class='lineno'>1</span>val a = 1<br><span class='lineno'>2</span>val b = 2</code></pre>")
+    assertEquals("```kotlin\nval a = 1\nval b = 2\n```\n", md)
+  }
 }

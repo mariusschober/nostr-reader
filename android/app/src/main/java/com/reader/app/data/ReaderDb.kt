@@ -228,6 +228,10 @@ abstract class DocumentDao {
   @Query("UPDATE documents SET list = :list, updatedAt = :now WHERE documentId = :id")
   abstract suspend fun setList(id: String, list: String, now: Long)
 
+  /** Back on top of the Inbox, unless something happened to the article after [savedAt]. */
+  @Query("UPDATE documents SET list = 'inbox', createdAt = :now, updatedAt = :now WHERE documentId = :id AND list != 'inbox' AND updatedAt <= :savedAt")
+  abstract suspend fun returnToInbox(id: String, savedAt: Long, now: Long): Int
+
   @Query("DELETE FROM documents WHERE documentId = :id AND list = 'archived'")
   abstract suspend fun deleteArchivedById(id: String): Int
 
@@ -349,6 +353,12 @@ interface ChannelDao {
   @Query("UPDATE channels SET state = 'active', nextAttemptAt = NULL, lastErrorCode = NULL, updatedAt = :updatedAt WHERE channelId = :id AND protocolVersion = 2 AND state IN ('ack_validated','completion_pending')")
   suspend fun promoteAfterValidatedAck(id: String, updatedAt: Long): Int
 
+  /** Connections to another phone that was shown a code here and has answered. */
+  @Query("SELECT * FROM channels WHERE revokedAt IS NULL AND protocolVersion = 2 AND state = 'confirming'")
+  suspend fun confirming(): List<ChannelEntity>
+  @Query("UPDATE channels SET state = 'active', nextAttemptAt = NULL, lastErrorCode = NULL, updatedAt = :updatedAt WHERE channelId = :id AND revokedAt IS NULL AND state = 'confirming'")
+  suspend fun promoteConfirmed(id: String, updatedAt: Long): Int
+
   @Query("UPDATE channels SET state = 'revoked', revokedAt = :now, updatedAt = :now WHERE channelId = :id")
   suspend fun revokeStored(id: String, now: Long)
 
@@ -391,6 +401,8 @@ interface ChannelDao {
 interface ChunkDao {
   @Query("SELECT COUNT(*) FROM (SELECT transferId FROM incoming_chunks UNION SELECT transferId FROM incoming_manifests)")
   suspend fun stagedTransferCount(): Int
+
+  @Query("SELECT COUNT(*) FROM incoming_chunks") suspend fun stagedChunkCount(): Int
 
   @Query("SELECT EXISTS(SELECT 1 FROM incoming_chunks WHERE transferId = :id UNION SELECT 1 FROM incoming_manifests WHERE transferId = :id)")
   suspend fun hasStagedTransfer(id: String): Boolean
@@ -722,18 +734,12 @@ val MIGRATION_10_11 = object : Migration(10, 11) {
 }
 
 /**
- * Stage Search: offline full-text index. The FTS5 table is created from one
- * exact DDL string ([SearchSchema]) both here and on fresh installs, because
- * Room annotations cannot express per-column UNINDEXED. Content backfill runs
- * in Kotlin on first search (see SearchRepository.ensureIndexed) so Arabic
- * normalization applies uniformly; the migration itself stays pure SQL.
+ * Version 11 -> 12 once built a second copy of every article for a full-text index.
+ * Nothing reads it: that index only finds the beginnings of words, and search here also
+ * finds "schutz" in "Datenschutz". The step remains for databases that old.
  */
 val MIGRATION_11_12 = object : Migration(11, 12) {
-  override fun migrate(db: SupportSQLiteDatabase) {
-    // Best-effort: devices without the FTS5 module keep a working database
-    // and the LIKE fallback path; nothing here may throw the upgrade.
-    com.reader.app.data.SearchFtsSupport.ensureTable(db)
-  }
+  override fun migrate(db: SupportSQLiteDatabase) = Unit
 }
 
 /**
@@ -769,6 +775,23 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
   }
 }
 
+/** Version 13 -> 14: tables for connected devices and pictures; shares wait in a table of their own until the reader decides; the unread search copy goes. */
+val MIGRATION_13_14 = object : Migration(13, 14) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    // Phones whose SQLite has no FTS5 never had the table, and cannot drop it either.
+    db.execSQL("DROP TRIGGER IF EXISTS trg_documents_fts_del")
+    try { db.execSQL("DROP TABLE IF EXISTS documents_fts") } catch (_: android.database.SQLException) { }
+    db.execSQL(
+      """CREATE TABLE IF NOT EXISTS pending_shares (
+        shareId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, preview TEXT NOT NULL, subject TEXT,
+        isHtml INTEGER NOT NULL, sourceType TEXT NOT NULL, fileName TEXT NOT NULL,
+        accepted INTEGER NOT NULL, receivedAt INTEGER NOT NULL
+      )""".trimIndent(),
+    )
+    createDeviceLinkTables(db)
+  }
+}
+
 @Database(
   entities = [
     DocumentEntity::class,
@@ -783,12 +806,19 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
     HighlightEntity::class,
     ReviewStatePartEntity::class,
     SyncHealthEntity::class,
+    SentArticleEntity::class,
     com.reader.app.capture.CaptureRequestEntity::class,
     LabelEntity::class,
     DocumentLabelEntity::class,
     ReadingDayEntity::class,
+    com.reader.app.sync.PendingShareEntity::class,
+    PeerEntity::class,
+    OutgoingEntity::class,
+    PicturePackEntity::class,
+    PictureEntity::class,
+    SyncStateEntity::class,
   ],
-  version = 13,
+  version = 14,
   exportSchema = true,
 )
 abstract class ReaderDb : RoomDatabase() {
@@ -807,42 +837,19 @@ abstract class ReaderDb : RoomDatabase() {
   abstract fun search(): SearchDao
   abstract fun labels(): LabelDao
   abstract fun readingStats(): ReadingStatsDao
+  abstract fun pendingShares(): com.reader.app.sync.PendingShareDao
+  abstract fun links(): DeviceLinkDao
+  abstract fun pictures(): PictureDao
 
-  /**
-   * Document insert that also maintains the FTS index in the same transaction.
-   * All production intake paths must use this instead of `documents().insert`
-   * so the search index can never silently fall behind the library.
-   *
-   * The index write is best-effort by design: on devices without the FTS5
-   * module it is skipped (the LIKE fallback serves search), and an index
-   * failure must never abort the document commit itself.
-   */
-  suspend fun insertDocumentIndexed(doc: DocumentEntity): Long = withTransaction {
-    val row = documents().insert(doc)
-    if (row != -1L && com.reader.app.data.SearchFtsSupport.ensureTable(openHelper.writableDatabase)) {
-      runCatching {
-        search().execFts(
-          SimpleSQLiteQuery(
-            "INSERT INTO documents_fts(documentId, title, body) VALUES (?, ?, ?)",
-            arrayOf<Any?>(doc.documentId, com.reader.app.core.SearchQuery.ftsNormalize(doc.title), com.reader.app.core.SearchQuery.ftsNormalize(doc.canonicalMarkdown)),
-          ),
-        )
-      }
-    }
-    row
-  }
+  /** The article and its content parts, together or not at all. */
+  suspend fun insertDocument(doc: DocumentEntity): Long = withTransaction { documents().insert(doc) }
 
   companion object {
     @Volatile
     private var instance: ReaderDb? = null
     fun get(ctx: Context): ReaderDb = instance ?: synchronized(this) {
       instance ?: Room.databaseBuilder(ctx.applicationContext, ReaderDb::class.java, "reader.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
-        .addCallback(object : Callback() {
-          override fun onCreate(db: SupportSQLiteDatabase) {
-            com.reader.app.data.SearchFtsSupport.ensureTable(db)
-          }
-        })
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
         .build()
         .also { instance = it }
     }

@@ -36,7 +36,7 @@ sealed interface ShareClassification {
 }
 
 object ShareIntentClassifier {
-  private val urlToken = Regex("""https?://[^\s<>"'()\[\]{}]+""")
+  private val urlToken = Regex("""https?://[^\s<>"“”„«»]+""", RegexOption.IGNORE_CASE)
   private const val MAX_TITLE_HINT = 200
 
   fun isMarkdownLike(text: String, markdownProbe: (String) -> Boolean): Boolean =
@@ -139,15 +139,21 @@ object ShareIntentClassifier {
 
   internal fun cleanTrailingPunctuation(url: String): String {
     var s = url
-    while (s.isNotEmpty() && s.last() in ".,;:!?)]}'\"") s = s.dropLast(1)
-    // Balance: a URL legitimately ending in ) is rare; Chrome shares encode it.
+    while (s.isNotEmpty()) {
+      val last = s.last()
+      val opening = when (last) { ')' -> '('; ']' -> '['; '}' -> '{'; else -> null }
+      // A closing bracket belongs to the link when its opening partner does, as in /Kiwi_(bird).
+      val loose = if (opening != null) s.count { it == last } > s.count { it == opening } else last in ".,;:!?'’\""
+      if (!loose) break
+      s = s.dropLast(1)
+    }
     return s
   }
 
   private fun containsMarkdownLinkSyntax(text: String): Boolean =
     Regex("""\[[^\]]+\]\([^)]+\)""").containsMatchIn(text) || Regex("""!\[[^\]]*\]\([^)]+\)""").containsMatchIn(text)
 
-  private fun sentenceCount(text: String): Int {
+  internal fun sentenceCount(text: String): Int {
     if (text.isBlank()) return 0
     return Regex("""[.!?]+(\s|$)""").findAll(text).count() + 1
   }

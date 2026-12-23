@@ -16,6 +16,8 @@ sealed interface Route {
   ) : Route
   @kotlinx.serialization.Serializable data class Rsvp(val id: String, val from: SemanticCursor) : Route
   @kotlinx.serialization.Serializable data object Pairing : Route
+  /** Shows a code for another phone. */
+  @kotlinx.serialization.Serializable data object Invite : Route
   @kotlinx.serialization.Serializable data object Settings : Route
   @kotlinx.serialization.Serializable data class Highlight(val id: String) : Route
   /** Article-scoped highlight list; keeps the global round untouched. */

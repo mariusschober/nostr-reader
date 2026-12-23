@@ -5,6 +5,8 @@ export interface PublicationSnapshot {
   progress: Record<string, Record<string, FragmentOutcome>>;
 }
 
+export const MANIFEST_REFRESH_MILLIS = 24 * 3_600_000;
+
 /** Executes the production publication loop; all durable mutations are supplied
  * as short guarded transactions. No state lock spans a network operation. */
 export async function publishFragments(options: {
@@ -26,8 +28,10 @@ export async function publishFragments(options: {
     const dueIndices: number[] = [];
     for (let index = 0; index < options.snapshot.payloadCount; index++) {
       const previous = options.snapshot.progress[String(index)]?.[relay];
-      if (previous?.state === "OK_TRUE" && now() - previous.at < 15 * 60_000 &&
-        !(index === 0 && options.refreshManifest)) continue;
+      // A relay that accepted a piece has it. Only the manifest goes out again, once a day while no
+      // receipt comes: that is enough to make the phone repeat a receipt that got lost.
+      if (previous?.state === "OK_TRUE" &&
+        !(index === 0 && (options.refreshManifest || now() - previous.at >= MANIFEST_REFRESH_MILLIS))) continue;
       dueIndices.push(index);
     }
     if (!dueIndices.length) return await options.current();

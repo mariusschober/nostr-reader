@@ -45,6 +45,10 @@ not present.
   source (`shared/`); article fonts bundled, never fetched.
 - No platform may add protocol fields unilaterally; a breaking change requires
   a version after `reader/2` and an explicit compatibility decision.
+- Decision of December 2026: articles and receipts stay `reader/2`, unchanged.
+  `reader/3` carries only new kinds of message (`hello`, `pictures`, `state`),
+  sent to devices that have said they understand them. `reader-v3.json` is a
+  release gate like the vectors above. Change the vector first, then every port.
 
 ## iOS readiness checklist
 

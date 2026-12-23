@@ -78,4 +78,35 @@ class ShareIntentClassifierTest {
     assertTrue(result is ShareClassification.SingleUrl)
     assertEquals(raw, (result as ShareClassification.SingleUrl).url)
   }
+
+  @Test fun linksWithBracketsAndApostrophesStayWhole() {
+    for (url in listOf(
+      "https://en.wikipedia.org/wiki/Kiwi_(bird)", "https://example.com/it's-here", "https://example.com/a[1]?x={y}",
+      "https://de.wikipedia.org/wiki/Köln", "https://example.com/a|b", "https://münchen.example/straße",
+    )) {
+      val alone = classify(url)
+      assertTrue(url, alone is ShareClassification.SingleUrl)
+      assertEquals(url, (alone as ShareClassification.SingleUrl).url)
+      val titled = classify("A nice piece\n$url")
+      assertTrue(url, titled is ShareClassification.SubjectPlusUrl)
+      assertEquals(url, (titled as ShareClassification.SubjectPlusUrl).url)
+    }
+    assertEquals("https://example.com/a", (classify("Look (https://example.com/a).") as ShareClassification.SubjectPlusUrl).url)
+    assertEquals("https://example.com/a", (classify("„https://example.com/a“ lesen") as ShareClassification.SubjectPlusUrl).url)
+  }
+
+  @Test fun foreignAndIllegalCharactersAreEncodedForTheRequest() {
+    val encoded = CaptureUrlPolicy.validateStructure("https://münchen.example/straße/[1]?q=a|b%20c%zz#é").toString()
+    assertEquals("https://xn--mnchen-3ya.example/stra%C3%9Fe/%5B1%5D?q=a%7Cb%20c%25zz#%C3%A9", encoded)
+    assertFalse(CaptureUrlPolicy.isSupportedHttpUrl("https://user:pass@example.com/"))
+  }
+
+  @Test fun htmlThatIsOnlyALinkIsALink() {
+    assertEquals("https://example.com/a" to "A piece", Ingest.onlyLink("<p><a href='https://example.com/a'>A piece</a></p>", null))
+    assertEquals("https://example.com/a" to "Subject", Ingest.onlyLink("<a href='https://example.com/a'>https://example.com/a</a>", "Subject"))
+    assertEquals("https://example.com/a" to null, Ingest.onlyLink("<a href='https://example.com/a'>https://example.com/a</a>", null))
+    assertNull(Ingest.onlyLink("<p>I read this. It was good. See <a href='https://example.com/a'>here</a>.</p>", null))
+    assertNull(Ingest.onlyLink("<a href='https://example.com/a'>a</a> <a href='https://example.com/b'>b</a>", null))
+    assertNull(Ingest.onlyLink("<p>${"Word ".repeat(80)}<a href='https://example.com/a'>a</a></p>", null))
+  }
 }

@@ -1,0 +1,196 @@
+{
+  "schemaVersion": 1,
+  "protocol": "reader/2",
+  "about": "The canonical form of a text, its document id and its word count: Chrome, Android, Rust and Swift must agree on every line. The escapes show how plain text becomes Markdown that displays exactly that text.",
+  "vectors": [
+    {
+      "name": "golden",
+      "source": "Hello Reader\n\nThis is a golden-vector article. It has two paragraphs.\n\n- one\n- two\n",
+      "canonicalMarkdown": "Hello Reader\n\nThis is a golden-vector article. It has two paragraphs.\n\n- one\n- two\n",
+      "documentId": "78dad25a190e768000a895240766cbbcaab76c3d49db0129b5ba703ce5bff2d8",
+      "words": 13
+    },
+    {
+      "name": "windows and old Mac line ends, decomposed accents",
+      "source": "Cafe\u0301\r\nsecond  \rthird",
+      "canonicalMarkdown": "Café\nsecond\nthird\n",
+      "documentId": "ff644b23e048450351c485722694faf470110a17b737bd27451790eddbfa9024",
+      "words": 3
+    },
+    {
+      "name": "no-break space at the end of a line",
+      "source": "Preis: 20\u00a0€\u00a0\nNächste Zeile\u00a0 \n",
+      "canonicalMarkdown": "Preis: 20\u00a0€\nNächste Zeile\n",
+      "documentId": "77efca135a8329277de7d24108a2ee0024cb67111b5f265ccfb9b1c311dd73ad",
+      "words": 5
+    },
+    {
+      "name": "narrow no-break space between digits",
+      "source": "1\u202f000\u202f000 Euro\n",
+      "canonicalMarkdown": "1\u202f000\u202f000 Euro\n",
+      "documentId": "646f89885b10ecfc5648f09c26d83a0099687f9ae05fcedad59aeff677c32f68",
+      "words": 4
+    },
+    {
+      "name": "ideographic space at the end of a line",
+      "source": "你好\u3000\n世界\n",
+      "canonicalMarkdown": "你好\n世界\n",
+      "documentId": "d9901c2064f9166a08e116d031dd0e3282b868835d8e4f11a1bf71e7b9cfcacc",
+      "words": 2
+    },
+    {
+      "name": "lines that hold only a no-break space",
+      "source": "a\n\u00a0\n\u00a0\n\u00a0\nb\n",
+      "canonicalMarkdown": "a\n\n\nb\n",
+      "documentId": "ebbfa3d605b9dd23739e36d89f299a2906608cde597a866dc890dd6816af3d7a",
+      "words": 2
+    },
+    {
+      "name": "byte order mark is text, not space",
+      "source": "a\n\ufeff\nb\n",
+      "canonicalMarkdown": "a\n\ufeff\nb\n",
+      "documentId": "11cc6de1de83b057d5051cd5b2efd258eacd9e7eafcf730e3add02d1a12dd227",
+      "words": 3
+    },
+    {
+      "name": "next line control is text, not space",
+      "source": "a\u0085\nb\n",
+      "canonicalMarkdown": "a\u0085\nb\n",
+      "documentId": "352a9f433f799e76e8598c2be76fe321bf5eb3576eec677be30077b9136b010b",
+      "words": 2
+    },
+    {
+      "name": "form feed, vertical tab and file separator end a line",
+      "source": "page one\f\npage two\u000b\nlast\u001c\n",
+      "canonicalMarkdown": "page one\npage two\nlast\n",
+      "documentId": "5a8ef0684125072748d8278b3a26ff18b72f72a36d04baaed825f1f830504046",
+      "words": 5
+    },
+    {
+      "name": "line separator inside a line",
+      "source": "one\u2028two\u2029\n",
+      "canonicalMarkdown": "one\u2028two\n",
+      "documentId": "98195a7b2d8fa9d9f25f3a6f7d4ecaba037b9f36bfc6c9807c42d4d7b88c8246",
+      "words": 2
+    },
+    {
+      "name": "mongolian vowel separator at the end of a line",
+      "source": "ᠠ\u180e\n",
+      "canonicalMarkdown": "ᠠ\n",
+      "documentId": "762135b7fbc277ea12182fc6dd0e3720388205f76c8fbed87ce41397e65f629d",
+      "words": 1
+    },
+    {
+      "name": "white space only",
+      "source": " \u3000\n\t\n\u2003",
+      "canonicalMarkdown": "\n",
+      "documentId": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "words": 0
+    },
+    {
+      "name": "leading and trailing blank lines",
+      "source": "\n\n\ntext\n\n\n\n\nmore\n\n",
+      "canonicalMarkdown": "text\n\n\nmore\n",
+      "documentId": "bcf712db5e469badaa082a918170cf4de3c533d927a5e682a09ec59d53318593",
+      "words": 2
+    },
+    {
+      "name": "arabic digits number a list",
+      "source": "٣. ثلاثة\n٤) أربعة\n",
+      "canonicalMarkdown": "٣. ثلاثة\n٤) أربعة\n",
+      "documentId": "9e5a00cf86673045375b9f95af4117dd32b745aacedf3d6d3b274927bebf339f",
+      "words": 2
+    },
+    {
+      "name": "devanagari digits number a list",
+      "source": "१. एक दो\n",
+      "canonicalMarkdown": "१. एक दो\n",
+      "documentId": "7f8c4be4cea66a88587571e267b05cda6f76877ca1fb5e148f28d10f2cc96ba6",
+      "words": 2
+    },
+    {
+      "name": "digits outside the first plane",
+      "source": "\ud835\udfcf. one\n",
+      "canonicalMarkdown": "\ud835\udfcf. one\n",
+      "documentId": "f53833d5d99b6f0188464bcfc57face4ae3f46bf49032fea05ca1d6fa0714d19",
+      "words": 1
+    },
+    {
+      "name": "a full stop alone is a word",
+      "source": "wait .\n",
+      "canonicalMarkdown": "wait .\n",
+      "documentId": "edb74f18720ee1afbf30901c68dfcfa3e787f2213060670be698084c05a2f146",
+      "words": 2
+    },
+    {
+      "name": "last letter of a word is not ASCII",
+      "source": "Café — déjà\n",
+      "canonicalMarkdown": "Café — déjà\n",
+      "documentId": "59065290a3082becfeb07e8dc281c3620f922a005d8c95f5149bdee23cbde6c8",
+      "words": 3
+    },
+    {
+      "name": "code is not counted",
+      "source": "before\n\n```js\nconst a = 1;\n```\n\nafter\n",
+      "canonicalMarkdown": "before\n\n```js\nconst a = 1;\n```\n\nafter\n",
+      "documentId": "4266f4b75570886a813851b2882985935bc1ef88563aff2e64016b27bfd58eac",
+      "words": 2
+    },
+    {
+      "name": "bare links are not counted",
+      "source": "See https://example.com/x and http://example.com now\n",
+      "canonicalMarkdown": "See https://example.com/x and http://example.com now\n",
+      "documentId": "a487f90f8129aaa41222e90545add3bcfafb8f68aff927100dd36fb5d3b03956",
+      "words": 3
+    },
+    {
+      "name": "markers are not counted",
+      "source": "- one\n* two\n> three\n12. four\n3) five\n",
+      "canonicalMarkdown": "- one\n* two\n> three\n12. four\n3) five\n",
+      "documentId": "f8b07c48e5bc62d7e9ac2fb094e7deeab94bbd3de901b20c3f65ee5406515ab9",
+      "words": 5
+    }
+  ],
+  "escapes": [
+    {
+      "text": "Generic List<String> and <T>, a<b>c, </p>",
+      "markdown": "Generic List\\<String> and \\<T>, a\\<b>c, \\</p>"
+    },
+    {
+      "text": "x < y, 5 > 3, a <- b, <3",
+      "markdown": "x < y, 5 > 3, a <- b, <3"
+    },
+    {
+      "text": "AT&T, &lt; and &#39; and Q&A; done",
+      "markdown": "AT&T, \\&lt; and \\&#39; and Q\\&A; done"
+    },
+    {
+      "text": "snake_case_name, _private and __init__",
+      "markdown": "snake_case_name, \\_private and \\_\\_init\\_\\_"
+    },
+    {
+      "text": "2 * 3, `code`, [x](y), a\\b, ~5 to ~10",
+      "markdown": "2 \\* 3, \\`code\\`, \\[x\\](y), a\\\\b, \\~5 to \\~10"
+    },
+    {
+      "text": "1986. A great year\n2) two\n3.14 is pi",
+      "markdown": "1986\\. A great year\n2\\) two\n3.14 is pi"
+    },
+    {
+      "text": "# title\n#hashtag\n> quote\n- item\n+ item\n-5 degrees",
+      "markdown": "\\# title\n#hashtag\n\\> quote\n\\- item\n\\+ item\n-5 degrees"
+    },
+    {
+      "text": "word\n===\nword\n---\n- - -\na = b",
+      "markdown": "word\n\\===\nword\n\\---\n\\- - -\na = b"
+    },
+    {
+      "text": "    indented\n\tline",
+      "markdown": "indented\nline"
+    },
+    {
+      "text": "What? (Really!) – yes, 100%",
+      "markdown": "What? (Really!) – yes, 100%"
+    }
+  ]
+}

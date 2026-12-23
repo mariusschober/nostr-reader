@@ -1,6 +1,14 @@
 package com.reader.app
 
+import com.reader.app.core.ArticleBlock
+import com.reader.app.core.ArticleParser
+import com.reader.app.core.Inline
 import com.reader.app.core.ReaderCore
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,6 +24,42 @@ class ReaderCoreTest {
   @Test
   fun canonicalizationNormalizes() {
     assertEquals("a\n\n\nb\n", ReaderCore.canonicalize("a\r\n\r\n\r\n\r\nb   \n"))
+  }
+
+  @Test
+  fun agreesWithEveryOtherRuntimeOnWhiteSpaceIdsAndWordCounts() {
+    val fixture = Json.parseToJsonElement(
+      checkNotNull(javaClass.classLoader?.getResourceAsStream("text-v2.json")) { "shared text-v2.json test resource missing" }
+        .bufferedReader().use { it.readText() },
+    ).jsonObject
+    for (element in fixture["vectors"]!!.jsonArray) {
+      val vector = element.jsonObject
+      val name = vector["name"]!!.jsonPrimitive.content
+      val canonical = vector["canonicalMarkdown"]!!.jsonPrimitive.content
+      assertEquals(name, canonical, ReaderCore.canonicalize(vector["source"]!!.jsonPrimitive.content))
+      assertEquals(name, canonical, ReaderCore.canonicalize(canonical))
+      assertEquals(name, vector["documentId"]!!.jsonPrimitive.content, ReaderCore.documentId(canonical))
+      assertEquals(name, vector["words"]!!.jsonPrimitive.int, ReaderCore.wordCount(canonical))
+    }
+    for (element in fixture["escapes"]!!.jsonArray) {
+      val text = element.jsonObject["text"]!!.jsonPrimitive.content
+      assertEquals(element.jsonObject["markdown"]!!.jsonPrimitive.content, ReaderCore.escapePlainText(text))
+    }
+  }
+
+  @Test
+  fun escapedTextIsShownExactlyAsItWasWritten() {
+    val pieces = listOf("a", "Z", "ä", "7", "12", " ", " ", "\\", "`", "*", "_", "~", "[", "]", "(", ")", "<", ">", "&", ";", "#", "-", "+",
+      "=", ".", "!", "/", "|", ":", "^", "\"", "'", "lt", "http", "b", "div", "你", "\u00A0")
+    val random = java.util.Random(20261222)
+    repeat(20_000) {
+      val text = buildString { repeat(1 + random.nextInt(14)) { append(pieces[random.nextInt(pieces.size)]) } }.trim(' ', '\u00A0')
+      if (text.isEmpty()) return@repeat
+      val shown = ArticleParser.parse(ReaderCore.escapePlainText(text)).joinToString("¶") { block ->
+        (block as? ArticleBlock.Paragraph)?.inlines?.joinToString("") { (it as? Inline.Text)?.text ?: "{$it}" } ?: "{$block}"
+      }
+      assertEquals(text, shown)
+    }
   }
 
   @Test

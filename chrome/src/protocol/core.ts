@@ -5,29 +5,74 @@ export const SYNC_WINDOW_DAYS = 10;
 export const MAX_COMPRESSED_BYTES = 5 * 1024 * 1024;
 export const MAX_EXPANDED_BYTES = 20 * 1024 * 1024;
 export const MAX_CHUNKS = 512;
+/**
+ * Compressed bytes in one chunk. Encryption, base64 and JSON make about 3.4 bytes of event out of
+ * each one, twice wrapped: 16 KiB becomes a 55 KB event, 24 KiB one of 77 KB. Many relays run with
+ * their software's limit of 64 KiB for an event and refuse the larger one.
+ */
+export const CHUNK_BYTES = 16 * 1024;
 export const MAX_TITLE_LEN = 500;
 export const MAX_URL_LEN = 2000;
+
+/**
+ * What PROTOCOL.md counts as white space. Every runtime uses this list and never its own idea of
+ * white space: JavaScript, Java, Swift and Rust disagree about the no-break space, the byte order
+ * mark and a few others, and one character of difference used to make the phone refuse an article.
+ */
+function isLineSpace(code: number): boolean {
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d) || code >= 0x1c;
+  if (code < 0x1680) return code === 0xa0;
+  return (code >= 0x2000 && code <= 0x200a) || code === 0x1680 || code === 0x180e || code === 0x2028 ||
+    code === 0x2029 || code === 0x202f || code === 0x205f || code === 0x3000;
+}
+
+function trimLineEnd(line: string): string {
+  let end = line.length;
+  while (end > 0 && isLineSpace(line.charCodeAt(end - 1))) end -= 1;
+  return line.slice(0, end);
+}
+
+function trimLineStart(line: string): string {
+  let start = 0;
+  while (start < line.length && isLineSpace(line.charCodeAt(start))) start += 1;
+  return line.slice(start);
+}
+
+/** Between two words: the same list without the control characters and U+180E. */
+const WORD_SPACE = /[\t\n\f\r\p{Z}]+/u;
 
 export function canonicalize(input: string): string {
   const nfc = input.normalize("NFC");
   const lf = nfc.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = lf.split("\n").map((l) => l.replace(/[ \t]+$/g, ""));
-  const collapsed: string[] = [];
+  const kept: string[] = [];
   let blanks = 0;
-  for (const l of lines) {
-    if (l.trim() === "") {
-      blanks += 1;
-      if (blanks <= 2) collapsed.push("");
-    } else {
-      blanks = 0;
-      collapsed.push(l);
+  for (const raw of lf.split("\n")) {
+    const line = trimLineEnd(raw);
+    if (line === "") {
+      if (kept.length > 0) blanks = Math.min(2, blanks + 1);
+      continue;
     }
+    for (; blanks > 0; blanks -= 1) kept.push("");
+    kept.push(line);
   }
-  return collapsed.join("\n").replace(/^\n+|\n+$/g, "") + "\n";
+  return kept.join("\n") + "\n";
 }
 
+// Characters that Markdown reads as markup. "<" and "&" matter as much as "*": without them
+// "List<String>" reached the phone as "List", and "&amp;lt;" as "<".
+const MARKUP = /[\\`*[\]~]|_(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])_|<(?=[A-Za-z!/?])|&(?=#?[A-Za-z0-9]{1,32};)/gu;
+/** Would start a heading, quote, list, underline or rule, but only at the start of a line. */
+const LINE_MARK = /^(?:#{1,6}(?=[ \t]|$)|>|[+-](?=[ \t]|$)|-(?=-)|=+[ \t]*$)/gm;
+const LINE_NUMBER = /^(\d{1,9})([.)])(?=[ \t]|$)/gm;
+
+/** Text that must be shown exactly as written. Mirrored in ReaderCore.kt, pinned by text-v2.json. */
+export function escapeText(text: string): string {
+  return text.replace(MARKUP, "\\$&").replace(LINE_MARK, "\\$&").replace(LINE_NUMBER, "$1\\$2");
+}
+
+/** The same for whole lines of plain text, whose indentation Markdown would take for code. */
 export function escapePlainText(input: string): string {
-  return input.replace(/([\\`*_{}[\]()#+\-!|>])/g, "\\$1");
+  return escapeText(input.replace(/^[ \t]+/gm, ""));
 }
 
 export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
@@ -44,17 +89,18 @@ export function syncSince(nowSecs: number): number {
   return nowSecs - SYNC_WINDOW_DAYS * 86400;
 }
 
+/** A display hint: the receiver counts again and never refuses an article over this number. */
 export function wordCount(canonical: string): number {
   let inFence = false;
   let n = 0;
   for (const line of canonical.split("\n")) {
-    const t = line.trim();
+    const t = trimLineStart(trimLineEnd(line));
     if (t.startsWith("```")) { inFence = !inFence; continue; }
     if (inFence) continue;
-    for (const w of t.split(/\s+/)) {
+    for (const w of t.split(WORD_SPACE)) {
       if (!w) continue;
       if (w.startsWith("http://") || w.startsWith("https://")) continue;
-      if (/^[-*+>]+$/.test(w) || /^\d+[.)]$/.test(w)) continue;
+      if (/^[-*+>]+$/.test(w) || /^\p{Nd}+[.)]$/u.test(w)) continue;
       n += 1;
     }
   }

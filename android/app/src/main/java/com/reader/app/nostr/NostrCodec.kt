@@ -1,6 +1,7 @@
 package com.reader.app.nostr
 
 import android.util.Log
+import com.reader.app.BuildConfig
 import com.reader.app.core.ReaderCore
 import kotlinx.serialization.json.*
 import okhttp3.*
@@ -230,6 +231,9 @@ object NostrCodec {
 /** Minimal relay client over OkHttp WebSocket: publish w/ OK, subscribe window. */
 class ReceiveBudgetException(message: String) : java.io.IOException(message)
 
+/** The time was up before the relay had sent everything. What came until then is valid. */
+class PartialAnswerException(val events: List<NostrEvent>) : java.io.IOException("subscription coverage unconfirmed")
+
 class RelayClient internal constructor(private val http: OkHttpClient) {
   constructor() : this(sharedHttp)
 
@@ -244,8 +248,8 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
       }.dns(object : Dns {
       override fun lookup(hostname: String): List<InetAddress> {
         val addresses = RelayDns.lookup(hostname).toList()
-        if (addresses.isEmpty() || addresses.any(PairingProtocol::isProhibitedAddress)) {
-          throw UnknownHostException("relay resolved to a prohibited network")
+        if (addresses.any(PairingProtocol::isProhibitedAddress)) {
+          throw ProhibitedNetworkException()
         }
         return addresses
       }
@@ -258,8 +262,8 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     relays.forEach { relay ->
       require(PairingProtocol.normalizeRelayUrl(relay) == relay)
       if (http === sharedHttp) PublicNetworkRoute.requireDirect(URI("https" + relay.removePrefix("wss")))
-      require(http.dns.lookup(URI(relay).host).isNotEmpty()) { "relay DNS lookup failed" }
     }
+    PairingProtocol.validateResolvedRelayAddresses(relays) { http.dns.lookup(it).toTypedArray() }
   }
   data class Health(val url: String, val ok: Boolean, val nip11: String?, val note: String)
 
@@ -431,7 +435,8 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
       val retained = synchronized(trace) {
         if (trace.size < 128 || becameTerminal) { trace.add(point); true } else false
       }
-      if (retained) Log.i(
+      // The system log can be read out of bug reports. Which relay holds which message is for debug builds only.
+      if (retained && BuildConfig.DEBUG) Log.i(
         "NostrReaderRelay",
         "relay=$relay eventId=${event.id} state=${recordedState.name} monotonicMs=${point.monotonicMillis}" +
           (safeDetail?.let { " detail=$it" } ?: ""),
@@ -599,6 +604,25 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     limit: Int = 256,
     closeOnEose: Boolean = false,
     onEvent: ((NostrEvent) -> Unit)? = null,
+  ): List<NostrEvent> = query(url, buildJsonObject {
+    put("kinds", buildJsonArray { kinds.forEach { add(it) } })
+    put("#p", buildJsonArray { add(recipientPubkey) })
+    put("since", since)
+    if (until != null) { put("until", until); put("limit", limit.coerceIn(1, 4096)) }
+  }, collectSecs, authSeckey, closeOnEose || until != null, onEvent)
+
+  /** Stored events of one author by their `d` tags. The caller checks what it gets. */
+  fun byName(url: String, author: String, kind: Int, names: List<String>, collectSecs: Long, authSeckey: ByteArray?): List<NostrEvent> =
+    query(url, buildJsonObject {
+      put("kinds", buildJsonArray { add(kind) })
+      put("authors", buildJsonArray { add(author) })
+      put("#d", buildJsonArray { names.forEach { add(it) } })
+      put("limit", names.size)
+    }, collectSecs, authSeckey, true, null)
+
+  private fun query(
+    url: String, filter: JsonObject, collectSecs: Long, authSeckey: ByteArray?, endsWithStored: Boolean,
+    onEvent: ((NostrEvent) -> Unit)?,
   ): List<NostrEvent> {
     val out = Collections.synchronizedList(mutableListOf<NostrEvent>())
     val failure = AtomicReference<String?>(null)
@@ -612,12 +636,6 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     val authPending = AtomicBoolean(false)
     val authenticated = AtomicBoolean(false)
     var authChallenge: String? = null
-    val filter = buildJsonObject {
-      put("kinds", buildJsonArray { kinds.forEach { add(it) } })
-      put("#p", buildJsonArray { add(recipientPubkey) })
-      put("since", since)
-      if (until != null) { put("until", until); put("limit", limit.coerceIn(1, 4096)) }
-    }
     val ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
       private fun request(webSocket: WebSocket) {
         webSocket.send("[\"REQ\",\"$subId\",${filter}]")
@@ -648,7 +666,7 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
           } else if (arr.size >= 2 && arr[0].jsonPrimitive.content == "EOSE") {
             if (arr[1].jsonPrimitive.content == subId) {
               eose.set(true)
-              if (closeOnEose || until != null) latch.countDown()
+              if (endsWithStored) latch.countDown()
             }
           } else if (
             arr.size >= 2 && arr[0].jsonPrimitive.content == "AUTH" && authSeckey != null
@@ -694,7 +712,7 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
         latch.countDown()
       }
       override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-        if (!((closeOnEose || until != null) && eose.get())) {
+        if (!(endsWithStored && eose.get())) {
           failure.compareAndSet(null, "subscription connection closed")
         }
         latch.countDown()
@@ -703,8 +721,13 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     })
     try {
       latch.await(collectSecs, TimeUnit.SECONDS)
-      failure.get()?.let { if (it.contains("budget")) throw ReceiveBudgetException(it) else throw java.io.IOException(it) }
-      if (!eose.get()) throw java.io.IOException("subscription coverage unconfirmed")
+      failure.get()?.let { if (it.contains("budget")) throw ReceiveBudgetException(it) else {
+        // The connection broke in the middle of the answer.
+        val received = synchronized(out) { out.toList() }
+        if (it in BROKEN && received.isNotEmpty()) throw PartialAnswerException(received)
+        throw java.io.IOException(it)
+      } }
+      if (!eose.get()) throw PartialAnswerException(synchronized(out) { out.toList() })
       return synchronized(out) { out.toList() }
     } finally {
       ws.send("[\"CLOSE\",\"$subId\"]")
@@ -713,13 +736,22 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     }
   }
 
-  /** Persistent live foreground subscription. Suspends until cancelled or relay closes. */
+  private val BROKEN = setOf("subscription transport failed", "subscription connection closed")
+
+  /** Only a connection that stays open needs to notice that the other side is gone. Many proxies close after 60 silent seconds. */
+  private val streaming by lazy { http.newBuilder().pingInterval(45, TimeUnit.SECONDS).build() }
+
+  /**
+   * Persistent live foreground subscription. Suspends until cancelled or relay closes. Asks for one
+   * stored event only: the past is read by the history scan, and [onOpen] is the moment for it.
+   */
   suspend fun stream(
     url: String,
     recipientPubkey: String,
     since: Long,
     kinds: List<Int>,
     authSeckey: ByteArray? = null,
+    onOpen: () -> Unit = {},
     onEvent: (NostrEvent) -> Unit,
   ) = kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
     val subId = "reader-live-" + SecureRandom().nextInt(1_000_000)
@@ -731,13 +763,15 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
       put("kinds", buildJsonArray { kinds.forEach { add(it) } })
       put("#p", buildJsonArray { add(recipientPubkey) })
       put("since", since)
+      put("limit", 1)
     }
-    val ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+    val ws = streaming.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
       private fun request(webSocket: WebSocket) {
         webSocket.send("[\"REQ\",\"$subId\",${filter}]")
       }
       override fun onOpen(webSocket: WebSocket, response: Response) {
         request(webSocket)
+        onOpen()
       }
       override fun onMessage(webSocket: WebSocket, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8).size

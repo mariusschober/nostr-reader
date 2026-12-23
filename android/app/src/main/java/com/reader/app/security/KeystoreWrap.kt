@@ -11,19 +11,29 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** The stored channel key can never be opened again. Every other failure may pass. */
+class ChannelKeyLostException(cause: Throwable) : Exception("Channel key cannot be opened any more", cause)
+
 /**
  * Wraps secp256k1 channel private keys with a Keystore AES-256-GCM key.
  * Only ciphertext + nonce touch app-private prefs (excluded from backup).
  */
-class KeystoreWrap(ctx: Context) {
+open class KeystoreWrap(ctx: Context) {
   private val appCtx = ctx.applicationContext
   private val prefs: SharedPreferences =
     appCtx.getSharedPreferences("reader_keys", Context.MODE_PRIVATE)
   private val alias = "reader-channel-wrap"
 
-  private fun wrapKey(): SecretKey {
-    val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+  private fun existingKey(): SecretKey? =
+    KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as? SecretKey
+
+  /** Only for sealing. A new key under the same alias makes every channel sealed before unreadable. */
+  private fun keyForSealing(): SecretKey {
+    existingKey()?.let { return it }
+    if (prefs.all.keys.any { it.startsWith("ch_") }) repeat(3) {
+      Thread.sleep(200)
+      existingKey()?.let { return it }
+    }
     val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
     gen.init(
       KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -36,9 +46,9 @@ class KeystoreWrap(ctx: Context) {
     return gen.generateKey()
   }
 
-  fun sealChannelKey(channelId: String, seckey: ByteArray) {
+  open fun sealChannelKey(channelId: String, seckey: ByteArray) {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, wrapKey())
+    cipher.init(Cipher.ENCRYPT_MODE, keyForSealing())
     val ct = cipher.doFinal(seckey)
     check(
       prefs.edit()
@@ -48,18 +58,23 @@ class KeystoreWrap(ctx: Context) {
     ) { "failed to persist wrapped channel key" }
   }
 
-  fun openChannelKey(channelId: String): ByteArray? {
+  /**
+   * The channel key, or null when none is stored. Throws [ChannelKeyLostException] when it is gone for
+   * good; anything else thrown means that the key store did not answer properly this time.
+   */
+  open fun openChannelKey(channelId: String): ByteArray? {
     val ctB64 = prefs.getString("ch_$channelId", null) ?: return null
     val ivB64 = prefs.getString("iv_$channelId", null) ?: return null
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(
-      Cipher.DECRYPT_MODE, wrapKey(),
-      GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)),
-    )
-    return cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP))
+    val key = existingKey() ?: throw java.security.KeyStoreException("wrapping key is not available")
+    try {
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)))
+      return cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP))
+    } catch (error: javax.crypto.AEADBadTagException) { throw ChannelKeyLostException(error) }
+    catch (error: android.security.keystore.KeyPermanentlyInvalidatedException) { throw ChannelKeyLostException(error) }
   }
 
-  fun deleteChannelKey(channelId: String) {
+  open fun deleteChannelKey(channelId: String) {
     prefs.edit().remove("ch_$channelId").remove("iv_$channelId").commit()
   }
 }

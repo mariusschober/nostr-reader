@@ -168,6 +168,8 @@ class TtsNarrator(
   }
 
   private fun finish() {
+    // Heard to the end is read to the end.
+    documentId?.let { onProgress?.invoke(it, controller.cursorFor(it), 1f) }
     ended = true
     playWhenReady = false
     loading = false

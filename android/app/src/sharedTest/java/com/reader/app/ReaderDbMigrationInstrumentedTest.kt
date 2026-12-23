@@ -17,6 +17,7 @@ import com.reader.app.data.MIGRATION_9_10
 import com.reader.app.data.MIGRATION_10_11
 import com.reader.app.data.MIGRATION_11_12
 import com.reader.app.data.MIGRATION_12_13
+import com.reader.app.data.MIGRATION_13_14
 import com.reader.app.data.MIGRATION_7_8
 import com.reader.app.data.MIGRATION_4_5
 import com.reader.app.data.ChannelEntity
@@ -104,7 +105,7 @@ class ReaderDbMigrationInstrumentedTest {
     // cascade on document delete, finish credit counted once.
     val context = ApplicationProvider.getApplicationContext<Context>()
     val db = Room.databaseBuilder(context, ReaderDb::class.java, name)
-      .addMigrations(MIGRATION_12_13)
+      .addMigrations(MIGRATION_12_13, MIGRATION_13_14)
       .build()
     try {
       runBlocking {
@@ -150,7 +151,7 @@ class ReaderDbMigrationInstrumentedTest {
     ).close()
     val context = ApplicationProvider.getApplicationContext<Context>()
     val db = Room.databaseBuilder(context, ReaderDb::class.java, name)
-      .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+      .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
       .build()
     try {
       runBlocking {
@@ -271,7 +272,7 @@ class ReaderDbMigrationInstrumentedTest {
     helper.close()
 
     val migrated = Room.databaseBuilder(context, ReaderDb::class.java, name)
-      .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+      .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
       .build()
     try {
       migrated.openHelper.writableDatabase

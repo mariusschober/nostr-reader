@@ -2,7 +2,9 @@
 
 This is the authoritative wire contract for the repaired Reader transport. The
 document protocol is `reader/2`; the pairing protocol is `reader-pair/2`.
-Version 1 is intentionally not accepted as version 2.
+Version 1 is intentionally not accepted as version 2. Articles and receipts stay
+`reader/2`; `reader/3` adds the messages described under
+[Connected devices](#connected-devices-reader3) and changes nothing else.
 
 ## Fixed constants
 
@@ -18,7 +20,7 @@ Version 1 is intentionally not accepted as version 2.
 | Compressed maximum | 5 MiB |
 | Expanded maximum | 20 MiB |
 | Chunk maximum | 512 |
-| Chunk payload target | 24 KiB compressed bytes |
+| Chunk payload target | 16 KiB compressed bytes (an event of about 55 KB; many relays refuse events above 64 KiB) |
 | Relay write quorum | 2 matching positive publication results per payload |
 
 All IDs, hashes, public keys, and signatures use lowercase fixed-length hex.
@@ -182,12 +184,23 @@ Canonical Markdown is produced by:
 
 1. NFC normalization;
 2. CRLF/CR to LF;
-3. trailing space/tab removal per line;
+3. removal of white space at the end of every line;
 4. collapse runs to at most two blank lines;
 5. remove leading/trailing blank lines;
 6. append exactly one LF.
 
+White space here is this list and nothing else, because every runtime has its
+own idea of it: U+0009–U+000D, U+001C–U+0020, U+00A0, U+1680, U+180E,
+U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000. The byte order mark
+(U+FEFF) and the next-line control (U+0085) are text.
+
 `documentId = SHA-256(UTF-8(canonicalMarkdown))`.
+
+`wordCount` is a display hint. It counts the runs between white space (the list
+above without U+000B, U+001C–U+001F and U+180E), except inside fenced code,
+bare `http(s)` links, and markers: `-`, `*`, `+`, `>`, or decimal digits of any
+script followed by `.` or `)`. The receiver counts the stored text itself.
+`shared/test-vectors/text-v2.json` pins all of this for the four runtimes.
 
 The only v2 compression is deterministic RFC-1952 gzip: exactly one member,
 DEFLATE level 6, no optional header fields, `mtime=0`, `XFL=0`, and `OS=3`.
@@ -217,11 +230,18 @@ chunk count, capture metadata, and expiry. Every chunk binds `transferId`,
 `manifestId`, `documentId`, `compressedSha256`, index/count, and the same
 expiry. Chunks may arrive before the manifest, out of order, or more than once.
 
+The optional manifest fields `sourceName` (≤200), `sourceUrl` (≤2000), `author`
+(≤300), `publishedAt` (Unix seconds) and `language` (a language tag, ≤16) say
+what the page states about itself. A sender shortens a title or leaves out a
+link that exceeds its limit; neither may stop an article from being saved.
+
 Android commits a document only after all authenticated chunks match the
 manifest, contiguous indices are present, gzip size/hash/CRC and expanded size
-match, UTF-8 and canonicalization are exact, `documentId` and word count match,
-and the Room transaction succeeds. The document hash provides exactly-once
-local effect; exact replays produce a `duplicate` ACK rather than another row.
+match, UTF-8 is valid, `documentId` is the hash of the received text, and the
+Room transaction succeeds. The hash alone decides about the content: a receiver
+does not refuse a text because its own canonicalization or word count of it
+would differ. The document hash provides exactly-once local effect; exact
+replays produce a `duplicate` ACK rather than another row.
 
 Authenticated wrapper IDs are persisted in the same transaction as their
 staging/document effect. When a transfer completes, that transaction also
@@ -259,6 +279,64 @@ transfer cannot reset a completed quorum or an exhausted retry ceiling.
 
 User-visible states remain distinct: `queued`, `relay accepted`, `awaiting
 device`, `delivered`, and `failed`.
+
+## Connected devices (`reader/3`)
+
+`reader/3` messages use the seal, wrap, sender check and seven-day life of
+`reader/2`. A device sends only `hello` to a peer that has not said hello
+itself, so a version from before `reader/3` never has to understand more. The
+rules are pinned by `shared/test-vectors/reader-v3.json` and the schemas
+`hello`, `pictures` and `state`.
+
+**`hello`** names the device (a random 64-bit id made on that device, a name, its
+kind and version) and lists what it can do: `pictures-1`, `avif`, `state-1`,
+`articles-1`. It is sent once a day, after an update and to a new peer.
+
+**`pictures`** announces the pictures of one article. They are recompressed to at
+most 960 pixels wide (AVIF, or WebP for a phone below Android 12), joined into
+one file of at most 1.5 MB, encrypted with AES-256-GCM under a key that travels
+only in this message, and cut into slices of 45,000 bytes. A slice is a public
+kind `30078` event with the tags `d` = `packId:index` and `expiration`, signed by a
+key that is used for this one package. The receiver asks for slices by author
+and `d`, on relays of its own connection only, and accepts them only if their
+signature, their length and the hash of the whole are right. A picture is
+known by the first 16 bytes of the SHA-256 of its address in the text. The text
+never waits for its pictures.
+
+**`state`** carries up to 100 changes `{kind, id, value, at, by}`. For every
+`(kind, id)` the change with the later `at` counts, and of two at the same
+millisecond the one from the greater device id, so all devices that have heard
+the same changes agree in whatever order they came. A device that changes
+something it has heard of uses a time later than the one it replaces. An article
+that has merely arrived is no decision: its `place` carries the time it was
+saved, however late it came.
+
+| Kind | Id | Value |
+|---|---|---|
+| `article` | document id | title and address |
+| `place` | document id | `inbox`, `priority`, `later`, `archived`, `deleted` |
+| `progress` | document id | thousandths read, block and offset |
+| `marks` | document id | number of highlights (for Chrome) |
+| `label` | document id `/` normalized label | the label as written, or null once removed |
+| `highlight` | highlight id | position, quotation, colour, importance, or null once removed |
+
+A phone tells Chrome `article`, `place`, `progress` and `marks`; two phones tell
+each other everything but `marks`. `deleted` archives the article on the other
+phone and never deletes it there. After five days of silence, or towards a new
+device, everything of the last 90 days is said again, because relays forget
+after seven.
+
+**Two phones.** One phone takes Chrome's part in `reader-pair/2` and shows the
+code. Its capabilities contain `reader-phone`, which older versions ignore; the
+fields named `chromeDevicePubkey` then hold the key of that phone. Each side has a
+key made for this connection. To a peer with `articles-1` a phone sends the
+articles saved after the connection was made, and its earlier library when the
+reader asks for it, as `reader/2` manifests and chunks, and receives the same
+receipts Chrome does. An article from a phone does not return to the Inbox of a
+phone that has it already, and one that was deleted there is not stored again;
+its receipt says `duplicate`. An `article` entry made by the other phone itself
+says that it has the article, so it is not sent there. At most 40 articles of an
+earlier library are under way without a receipt.
 
 ## Retry and recovery
 

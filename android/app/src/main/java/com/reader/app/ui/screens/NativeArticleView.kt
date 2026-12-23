@@ -2,6 +2,7 @@ package com.reader.app.ui.screens
 
 import androidx.core.view.doOnPreDraw
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Region
@@ -37,6 +38,45 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   private class SelectionText(context: Context) : TextView(context) {
     var changed: ((Int, Int) -> Unit)? = null
     var scrolled: ((scrollY: Int, viewportHeight: Int) -> Unit)? = null
+    var pictures: PictureFrame? = null
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+      pictures?.width = MeasureSpec.getSize(widthSpec) - totalPaddingLeft - totalPaddingRight
+      super.onMeasure(widthSpec, heightSpec)
+    }
+    /** The text whose pictures have been looked up; null to look again. */
+    var searched: CharSequence? = null
+    private var spans: List<Pair<PictureSpan, Int>> = emptyList()
+    override fun onDraw(canvas: Canvas) {
+      super.onDraw(canvas)
+      val frame = pictures ?: return
+      val layout = layout ?: return
+      if (searched !== text) {
+        val all = text as? Spanned
+        spans = all?.getSpans(0, all.length, PictureSpan::class.java)?.map { it to all.getSpanStart(it) }.orEmpty()
+        searched = text
+      }
+      if (spans.isEmpty()) return
+      val from = scrollY - totalPaddingTop
+      val shown = HashSet<String>()
+      canvas.save()
+      canvas.translate(totalPaddingLeft.toFloat(), totalPaddingTop.toFloat())
+      for ((span, start) in spans) {
+        val line = layout.getLineForOffset(start)
+        val top = layout.getLineTop(line)
+        if (top >= from + height || layout.getLineBottom(line) <= from) continue
+        shown += span.picture.src
+        span.paint(canvas, top)
+      }
+      canvas.restore()
+      frame.trim(shown)
+    }
+    /**
+     * A text view that gets the focus back puts its unseen cursor where it was last tapped and scrolls
+     * there, for example when a picture closes. Only the reader moves the page; a selection may.
+     */
+    override fun bringPointIntoView(offset: Int): Boolean = selectionStart != selectionEnd && super.bringPointIntoView(offset)
+    override fun bringPointIntoView(offset: Int, requestRectWithoutFocus: Boolean): Boolean =
+      selectionStart != selectionEnd && super.bringPointIntoView(offset, requestRectWithoutFocus)
     override fun onSelectionChanged(start: Int, end: Int) {
       super.onSelectionChanged(start, end)
       changed?.invoke(start, end)
@@ -98,11 +138,63 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   var onLink: (String) -> Unit = {}
   internal fun activateLink(target: String) { if (!pen) onLink(target) }
   var onTap: () -> Unit = {}
+  /** Taps near the left and right edge turn the page instead of showing the controls. */
+  var edgeTaps = false
+  /** A page turn at the very end (true) or beginning (false) of this part. */
+  var onBeyond: (forward: Boolean) -> Unit = {}
+  private var tapStopsFling = false
   var gestureActive = false
     private set
   /** E-ink / reduced motion: swap the swipe-settle animation for an instant snap. */
   var reducedMotion = false
+  /** Black and white only: rules in tables are solid, not see-through. */
+  var monochrome = false
+    set(value) { field = value; pictures?.monochrome = value }
   var onTable: (Int) -> Unit = {}
+  var onPicture: (ProjectedPicture) -> Unit = {}
+  /** The pictures the text was built with, or null for text only. */
+  var pictures: PictureFrame? = null
+    set(value) {
+      if (field === value) return
+      field?.changed = {}
+      field = value
+      body.pictures = value
+      value?.changed = { fitPictures() }
+    }
+  private val fitLater = Runnable { fitPictures() }
+  /**
+   * Gives room to pictures that came after the text was shown. Selection and highlights stay, and so
+   * does the line at the top of the screen. Never under a moving finger or page.
+   */
+  private fun fitPictures() {
+    removeCallbacks(fitLater)
+    body.invalidate()
+    val frame = pictures ?: return
+    val text = body.text as? Spannable ?: return
+    val value = projection?.takeIf { it.text.length == text.length } ?: return
+    val missing = value.pictures.filter { it.end > it.start && frame.of(it) != null && text.getSpans(it.start, it.end, PictureSpan::class.java).isEmpty() }
+    if (missing.isEmpty()) return
+    if (gestureActive || restoring || !fling.isFinished) { postDelayed(fitLater, 250); return }
+    val layout = body.layout
+    val top = body.scrollY - body.totalPaddingTop
+    val line = layout?.getLineForVertical(top.coerceAtLeast(0))
+    val passage = line?.let(layout::getLineStart)
+    val within = if (line == null) 0 else top - layout.getLineTop(line)
+    val atTop = body.scrollY <= 0
+    missing.forEach { text.addPicture(it, value, frame, resources.displayMetrics.density) }
+    body.searched = null
+    body.requestLayout()
+    if (passage == null || atTop) return
+    val generation = displayGeneration
+    restoring = true
+    body.doOnPreDraw {
+      if (generation != displayGeneration) return@doOnPreDraw
+      restoring = false
+      val now = body.layout ?: return@doOnPreDraw
+      body.scrollTo(0, (now.getLineTop(now.getLineForOffset(passage)) + within + body.totalPaddingTop).coerceIn(0, maxScrollY()))
+      onAtEnd(isAtEnd())
+    }
+  }
   /** Viewport position for overlay affordances (e.g. back-to-top). */
   var onAtEnd: (Boolean) -> Unit = {}
   var onViewport: (scrollY: Int, viewportHeight: Int) -> Unit = { _, _ -> }
@@ -156,6 +248,42 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val textBottom = layout.getLineBaseline(line) + layout.getLineDescent(line) + body.totalPaddingTop
     return body.scrollY + body.height - body.totalPaddingBottom >= textBottom - dp(2)
   }
+  /** The last line is on screen, in an article that had to be scrolled to get there. */
+  fun finished(): Boolean = maxScrollY() > 0 && isAtEnd()
+
+  /**
+   * One screen on or back, without movement in between, which e-ink cannot show cleanly.
+   * The last whole line of the old screen becomes the first of the new one.
+   */
+  fun turnPage(forward: Boolean) {
+    stopFling()
+    val layout = body.layout ?: return
+    if (body.height <= 0) return
+    // A selection would pull the page back to itself.
+    if (hasSelection()) clearSelection()
+    if (forward && (maxScrollY() == 0 || isAtEnd()) || !forward && body.scrollY <= 0) { onBeyond(forward); return }
+    // Once it is scrolled, a text view draws no text in its padding: that much less of the text is on screen.
+    val target = pageTurnTarget(layout, body.scrollY, body.height - body.totalPaddingTop - body.totalPaddingBottom, forward)
+    body.scrollTo(0, target.coerceIn(0, maxScrollY()))
+    onAtEnd(isAtEnd())
+  }
+
+  /** Whether a tap is in the empty space before or after the words of its line; the nearest letter is not meant then. */
+  private fun besideLine(x: Float, y: Float): Boolean {
+    val layout = body.layout ?: return false
+    val line = layout.getLineForVertical((y.toInt() + body.scrollY - body.totalPaddingTop).coerceAtLeast(0))
+    val at = x - body.totalPaddingLeft
+    return at < layout.getLineLeft(line) - dp(12) || at > layout.getLineRight(line) + dp(12)
+  }
+
+  /** Where the picture stands whose line is at height [y] of the view. */
+  private fun pictureAt(y: Float): Int? {
+    val layout = body.layout ?: return null
+    val at = y.toInt() + body.scrollY - body.totalPaddingTop
+    if (at < 0 || at >= layout.height) return null
+    return layout.pictureStart(layout.getLineForVertical(at))
+  }
+
   private fun stopFling() { fling.forceFinished(true); removeCallbacks(flingFrame) }
 
   /** Animated return to the article start (back-to-top bubble). */
@@ -170,7 +298,22 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   }
   private fun recycleVelocity() { velocity?.recycle(); velocity = null; flingEligible = false }
 
+  private var fromMargin = false
+  /**
+   * The margin beside the text belongs to the page: a thumb rests there to turn it or to scroll. The
+   * text view would not hear of it, so the touch counts as one at the edge of the text.
+   */
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    val start = event.actionMasked == MotionEvent.ACTION_DOWN
+    if (start) fromMargin = body.width > 2 && (event.x < body.left || event.x >= body.right)
+    if (!fromMargin) return dispatchArticleTouch(event)
+    val inside = MotionEvent.obtain(event)
+    inside.offsetLocation(event.x.coerceIn(body.left + 1f, body.right - 1f) - event.x, 0f)
+    // Resting there selects nothing.
+    return dispatchArticleTouch(inside).also { inside.recycle(); if (start) body.cancelLongPress() }
+  }
+
+  private fun dispatchArticleTouch(event: MotionEvent): Boolean {
     val dx = event.x - swipeX
     val dy = event.y - swipeY
     when (event.actionMasked) {
@@ -179,6 +322,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         penSettlement.beginGesture()
         gestureActive = true
         gestureAbandoned = false
+        // A finger that only stops the moving text asks for nothing else.
+        tapStopsFling = !fling.isFinished
         stopFling()
         recycleVelocity()
         velocity = VelocityTracker.obtain().also { it.addMovement(event) }
@@ -213,6 +358,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       MotionEvent.ACTION_MOVE -> {
         velocity?.addMovement(event)
         if (pen || hasSelection()) flingEligible = false
+        // At its end a text cannot follow the finger, and then a slow swipe would count as holding still.
+        else if (maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) > touchConfig.scaledTouchSlop) body.cancelLongPress()
         if (pen || actionMode != null || body.selectionStart != body.selectionEnd) swipeEligible = false
         if (!swiping && kotlin.math.abs(dy) > dp(12)) swipeEligible = false
         if (!swiping && swipeEligible && kotlin.math.abs(dx) > dp(20) && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.7f &&
@@ -414,7 +561,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         return true
       }
       override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-        if (pen) { menu.clear(); return true }
+        // Once highlighted, the handles still move its ends, but the menu no longer covers the text.
+        if (pen || selectionCommitted) { menu.clear(); return true }
         return false
       }
       override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
@@ -429,6 +577,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         sessionRange = start until end
         selectionCommitted = true
         emitSelection()
+        mode.invalidate()
         return true
       }
       override fun onDestroyActionMode(mode: ActionMode) {
@@ -469,9 +618,10 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       }
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y }
-        MotionEvent.ACTION_UP -> if (actionMode == null && body.selectionStart == body.selectionEnd &&
+        MotionEvent.ACTION_UP -> if (!tapStopsFling && actionMode == null && body.selectionStart == body.selectionEnd &&
           kotlin.math.abs(event.x - downX) < dp(8) && kotlin.math.abs(event.y - downY) < dp(8)) {
-          val at = body.getOffsetForPosition(event.x, event.y)
+          // A picture is one wide character: from its middle on, the nearest text position is the one after it.
+          val at = pictureAt(event.y) ?: body.getOffsetForPosition(event.x, event.y)
           val hits = markRanges.filter { it.id != "search-hit" && at >= it.start && at < it.end }.sortedByDescending { it.createdAt }
           val linkStyle = projection?.styles?.lastOrNull { (it.style == TextStyle.LINK || it.style == TextStyle.FOOTNOTE_REF) && at >= it.start && at < it.end }
           val link = linkStyle?.value
@@ -480,14 +630,30 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
               at >= first && at < (rows.rows.lastOrNull()?.lastOrNull()?.end ?: first)
             } == true
           } ?: -1
+          val atEdge = edgeTaps && (event.x < body.width * EDGE || event.x > body.width * (1 - EDGE))
+          val picture = projection?.pictures?.firstOrNull { at >= it.start && at < it.end }?.takeIf { shown ->
+            !pen && !atEdge && pictures?.pictures?.get(com.reader.app.nostr.Reader3.pictureKey(shown.url))?.file?.exists() == true
+          }
           when {
+            // Beside the text there is nothing to open.
+            fromMargin -> if (edgeTaps) turnPage(event.x > body.width / 2) else onTap()
+            picture == null && table < 0 && besideLine(event.x, event.y) -> when {
+              edgeTaps && event.x < body.width * EDGE -> turnPage(false)
+              edgeTaps && event.x > body.width * (1 - EDGE) -> turnPage(true)
+              else -> onTap()
+            }
             hits.isNotEmpty() -> onMark(hits.map { it.id })
+            picture != null -> onPicture(picture)
             link != null -> activateLink(link)
             !pen && table >= 0 -> onTable(table)
             // A stationary background tap toggles focus in either mode. A tap
             // on a link or table while highlighting stays inert instead of
             // toggling focus by accident.
-            link == null && table < 0 -> onTap()
+            link == null && table < 0 -> when {
+              edgeTaps && event.x < body.width * EDGE -> turnPage(false)
+              edgeTaps && event.x > body.width * (1 - EDGE) -> turnPage(true)
+              else -> onTap()
+            }
           }
         }
       }
@@ -508,9 +674,11 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         val layout = body.layout
         val value = projection
         if (pinEnd) body.scrollTo(0, maxScrollY())
+        // The header that comes back at the beginning must not push it away again.
+        else if (anchor != null && pendingViewportAtTop) body.scrollTo(0, 0)
         else if (anchor != null && layout != null && value != null) {
           val offset = value.offset(anchor.blockId, anchor.charOffset).coerceIn(0, body.length())
-          body.scrollTo(0, (layout.getLineTop(layout.getLineForOffset(offset)) + body.paddingTop - newHeight / 3).coerceIn(0, maxScrollY()))
+          body.scrollTo(0, (layout.inLine(offset, pendingViewportWithin) + body.paddingTop - newHeight / 3).coerceIn(0, maxScrollY()))
         }
       }
     }
@@ -519,6 +687,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
 
   private var pendingViewportAnchor: SemanticCursor? = null
   private var pendingViewportAtEnd = false
+  private var pendingViewportWithin = 0f
+  private var pendingViewportAtTop = false
   private fun clearIdleTextCursor() {
     // TextView otherwise brings its initial collapsed cursor (offset zero)
     // into view after a resize, overriding our semantic reading position.
@@ -527,8 +697,14 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       body.clearFocus()
     }
   }
+  /** A picture, table or menu opens over the text. On return the text view would scroll to where it was last tapped. */
+  override fun dispatchWindowFocusChanged(hasFocus: Boolean) {
+    if (!hasFocus) clearIdleTextCursor()
+    super.dispatchWindowFocusChanged(hasFocus)
+  }
   fun retainPassageOnLayout(pinEnd: Boolean = false) {
-    pendingViewportAnchor = currentCursor(); pendingViewportAtEnd = pinEnd
+    pendingViewportAnchor = currentCursor(); pendingViewportAtEnd = pinEnd; pendingViewportWithin = withinLine()
+    pendingViewportAtTop = body.scrollY <= 8
     clearIdleTextCursor()
   }
   private var displayGeneration = 0L
@@ -540,8 +716,10 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     if (changed) { flushSelection(); clearSelection() }
     monoRunLayout = null
     val saved = if (!changed) currentCursor() else initial
+    val within = if (!changed) withinLine() else 0f
     documentId = id
     projection = value
+    pictures?.let { it.spacing = settings.lineHeightMultiplier(); it.monochrome = monochrome; it.ground = background }
     body.textSize = settings.fontSizeSp
     body.setLineSpacing(0f, settings.lineHeightMultiplier())
     val font = when (settings.font) {
@@ -575,7 +753,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
           val layout = body.layout
           if (layout != null && saved != null) {
             val offset = value.offset(saved.blockId, saved.charOffset).coerceIn(0, body.length())
-            val y = layout.getLineTop(layout.getLineForOffset(offset)) + body.paddingTop - body.height / 3
+            val y = layout.inLine(offset, within) + body.paddingTop - body.height / 3
             val maxY = (layout.height + body.totalPaddingTop + body.totalPaddingBottom - body.height).coerceAtLeast(0)
             body.scrollTo(0, y.coerceIn(0, maxY))
           }
@@ -594,6 +772,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       body.setText(text, TextView.BufferType.SPANNABLE)
       clearIdleTextCursor()
       restore()
+      // Those that came while the text was being prepared.
+      fitPictures()
     } else restore()
     body.post { updateTableStyles() }
   }
@@ -612,7 +792,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val value = projection ?: return
     if (value.tables.isEmpty()) return
     val text = body.text as? Spannable ?: return
-    styleNativeTables(text, value, body.paint, body.width - body.totalPaddingLeft - body.totalPaddingRight)
+    styleNativeTables(text, value, body.paint, body.width - body.totalPaddingLeft - body.totalPaddingRight, monochrome)
     body.requestLayout()
     body.invalidate()
   }
@@ -731,12 +911,21 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     return value.cursor(documentId, layout.getLineStart(line))
   }
 
+  /** How far into its line the place of [currentCursor] is, 0 to 1. The line of a picture can be as high as the screen. */
+  private fun withinLine(): Float {
+    val layout = body.layout ?: return 0f
+    val at = (body.scrollY + body.height / 3 - body.paddingTop).coerceAtLeast(0)
+    val line = layout.getLineForVertical(at)
+    return if (layout.pictureStart(line) == null) 0f
+      else ((at - layout.getLineTop(line)).toFloat() / (layout.getLineBottom(line) - layout.getLineTop(line)).coerceAtLeast(1)).coerceIn(0f, 1f)
+  }
+
   fun reportCursor() {
     if (restoring) return
     val value = projection ?: return
     val cursor = currentCursor() ?: return
     val at = value.offset(cursor.blockId, cursor.charOffset)
-    onCursor(cursor, if (value.text.isEmpty()) 0f else at.toFloat() / value.text.length)
+    onCursor(cursor, if (value.text.isEmpty()) 0f else if (finished()) 1f else at.toFloat() / value.text.length)
   }
 
   private fun selectionChanged(start: Int, end: Int) {
@@ -914,6 +1103,12 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       // dense displays. A slightly finer double rule keeps a real paper-like
       // separation while remaining above a physical pixel on e-ink.
       val ruleStroke = if (run.edge == "double") maxOf(1f, stroke * 0.68f) else stroke
+      if (run.edge == "box") {
+        monoEdgePaint.pathEffect = null
+        monoEdgePaint.strokeWidth = stroke
+        canvas.drawRect(left, runTop + stroke, right, runBottom - stroke, monoEdgePaint)
+        continue
+      }
       val ys = nativeMonoUnderlineOffsets(
         layout = layout,
         line = run.line,
@@ -957,6 +1152,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
 
   companion object {
     private const val HIGHLIGHT_ACTION = 0x52454144
+    private const val EDGE = .22f
   }
 }
 
@@ -1145,8 +1341,39 @@ private class ArticleLink(private val target: String, private val underline: Boo
   }
 }
 
+private fun Layout.inLine(offset: Int, within: Float): Int {
+  val line = getLineForOffset(offset)
+  return getLineTop(line) + ((getLineBottom(line) - getLineTop(line)) * within).toInt()
+}
+
+private fun Layout.pictureStart(line: Int): Int? = (text as? Spanned)?.let { all ->
+  all.getSpans(getLineStart(line), getLineEnd(line), PictureSpan::class.java).firstOrNull()?.let(all::getSpanStart)?.takeIf { it >= getLineStart(line) }
+}
+
+/** Layout position of the new first line. [top] and the result count from the first line of the text. */
+internal fun pageTurnTarget(layout: Layout, top: Int, height: Int, forward: Boolean): Int {
+  if (forward) {
+    val bottom = top + height
+    var line = layout.getLineForVertical(bottom)
+    if (layout.getLineBottom(line) > bottom) line--
+    line = line.coerceAtLeast(0)
+    // A line of text is repeated, so that the eye finds its place. A picture that was whole is not shown twice.
+    val next = if (layout.getLineBottom(line) <= bottom && layout.pictureStart(line) != null) layout.getLineBottom(line) else layout.getLineTop(line)
+    // A line taller than the screen: go on inside it.
+    return if (next > top) next else top + height * 9 / 10
+  }
+  var first = layout.getLineForVertical(top.coerceAtLeast(0))
+  if (layout.getLineTop(first) < top && first < layout.lineCount - 1) first++
+  val wanted = (if (layout.pictureStart(first) != null && layout.getLineTop(first) >= top) layout.getLineTop(first) else layout.getLineBottom(first)) - height
+  if (wanted <= 0) return -height
+  var line = layout.getLineForVertical(wanted)
+  if (layout.getLineTop(line) < wanted) line++
+  val previous = layout.getLineTop(line)
+  return if (previous < top) previous else top - height * 9 / 10
+}
+
 /** Build on Dispatchers.Default before assigning to the native surface. */
-fun nativeArticleText(value: RenderedProjection): SpannableString {
+fun nativeArticleText(value: RenderedProjection, density: Float = 1f, pictures: PictureFrame? = null): SpannableString {
   val out = SpannableString(value.text)
   fun span(style: Any, start: Int, end: Int) {
     if (end > start) out.setSpan(style, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1170,9 +1397,17 @@ fun nativeArticleText(value: RenderedProjection): SpannableString {
       span(StyleSpan(Typeface.BOLD), it.start, it.bodyEnd)
     }
     if (it.kind == TextKind.CODE || it.kind == TextKind.TABLE) span(TypefaceSpan("monospace"), it.start, it.end)
-    if (it.depth > 0) span(LeadingMarginSpan.Standard(it.depth * 16), it.start, it.end)
+    if (it.depth > 0) span(LeadingMarginSpan.Standard((it.depth * 16 * density).toInt()), it.start, it.end)
   }
+  if (pictures != null) value.pictures.forEach { out.addPicture(it, value, pictures, density) }
   return out
+}
+
+private fun PictureFrame.of(place: ProjectedPicture): ArticlePicture? = pictures[com.reader.app.nostr.Reader3.pictureKey(place.url)]
+
+private fun Spannable.addPicture(place: ProjectedPicture, value: RenderedProjection, frame: PictureFrame, density: Float) {
+  val picture = frame.of(place) ?: return
+  if (place.end > place.start) setSpan(PictureSpan(picture, value.text.substring(place.start, place.end), frame, (place.depth * 16 * density).toInt()), place.start, place.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 }
 
 

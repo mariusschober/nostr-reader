@@ -1,10 +1,11 @@
 <resources>
   <style name="Theme.Reader" parent="android:Theme.Material.NoActionBar">
-    <item name="android:windowBackground">#1C1B1A</item>
+    <item name="android:windowBackground">#FFF1E5</item>
     <!-- Neutral pre-draw state. The Activity coordinator owns the live
          status/navigation bar colors from the resolved route surface, so no
          light strip can leak during a transition or focus change. -->
-    <item name="android:statusBarColor">#1C1B1A</item>
-    <item name="android:navigationBarColor">#1C1B1A</item>
+    <item name="android:statusBarColor">#FFF1E5</item>
+    <item name="android:windowLightStatusBar">true</item>
+    <item name="android:navigationBarColor">#FFF1E5</item>
   </style>
 </resources>

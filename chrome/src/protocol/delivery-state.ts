@@ -23,6 +23,19 @@ export function deliveryCeilingReason(item: DeliveryStateItem, nowSecs: number):
   return null;
 }
 
+const REASONS: Record<string, string> = {
+  "delivery-age-cap": "Not delivered within seven days. Open Reader on the phone, then use Resend.",
+  "delivery-attempt-cap": "The relays did not take this article. Check the connection, then use Resend.",
+  "content-rejected": "The phone could not read this copy. Save the page again.",
+  "device-rejected": "The phone refused this article. Save the page again.",
+};
+
+/** What the person reads. Stored codes and codes from the phone never reach the screen. */
+export function deliveryErrorText(error: string | undefined): string | undefined {
+  if (!error) return undefined;
+  return REASONS[error] ?? (/^[a-z0-9][a-z0-9-]{0,47}$/.test(error) ? "Not delivered. Use Resend." : error);
+}
+
 export function summarizeDeliveryStates(
   items: readonly Pick<DeliveryStateItem, "status">[],
   delivered: number,
