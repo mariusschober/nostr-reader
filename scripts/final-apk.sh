@@ -11,14 +11,14 @@ cd "$(dirname "$0")/.."
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 tools="$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)"
 adb="$sdk/platform-tools/adb"
-signer() { "$tools/apksigner" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1; }
+signer() { "$tools/apksigner" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | sed -n 1p; }
 
 (cd android && ANDROID_HOME="$sdk" ./gradlew --console=plain -q :app:assembleRelease)
 apk="android/app/build/outputs/apk/release/app-release.apk"
 new="$(signer "$apk")"
 [ -n "$new" ] || { echo "The APK is not signed." >&2; exit 1; }
 echo "Built $apk"
-"$tools/aapt2" dump badging "$apk" | head -1
+"$tools/aapt2" dump badging "$apk" | sed -n 1p
 echo "Signed by $new"
 [ "${1:-}" = "--install" ] || exit 0
 
