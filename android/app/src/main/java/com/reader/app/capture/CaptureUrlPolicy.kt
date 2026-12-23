@@ -37,7 +37,7 @@ object CaptureUrlPolicy {
   fun validateStructure(raw: String): URI {
     require(raw.length in 1..MAX_URL_LEN) { "Link is too long or empty" }
     require(raw.none { it.code < 0x20 || it.code == 0x7f }) { "Link contains control characters" }
-    val uri = runCatching { URI(raw.trim()) }.getOrElse { throw IllegalArgumentException("Link is not a valid URL") }
+    val uri = runCatching { URI(encode(raw.trim())) }.getOrElse { throw IllegalArgumentException("Link is not a valid URL") }
     val scheme = uri.scheme?.lowercase() ?: throw IllegalArgumentException("Link must use http or https")
     require(scheme == "http" || scheme == "https") { "Link must use http or https" }
     require(uri.userInfo == null && uri.rawUserInfo == null) { "Links with credentials are not supported" }
@@ -50,6 +50,42 @@ object CaptureUrlPolicy {
     // DNS/prohibited checks which reject non-public answers.
     rejectMalformedNumericHost(host)
     return uri
+  }
+
+  private val authority = Regex("^([A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)(.*)$", RegexOption.DOT_MATCHES_ALL)
+  private const val PLAIN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?@!$&'()*+,;="
+
+  /**
+   * What a browser does with a pasted link before it sends it: foreign host names in
+   * their ASCII form, everything a URI may not contain percent-encoded. A relative
+   * reference (from a redirect) only gets the second part.
+   */
+  internal fun encode(raw: String): String {
+    val parts = authority.find(raw) ?: return encodeRest(raw)
+    val (scheme, place, rest) = parts.destructured
+    val at = place.lastIndexOf('@') + 1
+    val port = Regex(":[0-9]*$").find(place)?.range?.first?.takeIf { it >= at } ?: place.length
+    val host = place.substring(at, port)
+    val ascii = if (host.all { it.code < 0x80 }) host else IDN.toASCII(host, IDN.ALLOW_UNASSIGNED)
+    return scheme + place.substring(0, at) + ascii + place.substring(port) + encodeRest(rest)
+  }
+
+  private fun encodeRest(rest: String): String = buildString {
+    var fragment = false
+    var index = 0
+    while (index < rest.length) {
+      val code = rest.codePointAt(index)
+      val char = rest[index]
+      val escape = char == '%' && index + 2 < rest.length &&
+        Character.digit(rest[index + 1], 16) >= 0 && Character.digit(rest[index + 2], 16) >= 0
+      if (escape || code < 0x80 && char in PLAIN || char == '#' && !fragment) {
+        append(char)
+        if (char == '#') fragment = true
+      } else {
+        String(Character.toChars(code)).toByteArray(Charsets.UTF_8).forEach { append("%%%02X".format(it.toInt() and 0xff)) }
+      }
+      index += Character.charCount(code)
+    }
   }
 
   private fun validateHost(host: String) {
@@ -134,7 +170,7 @@ object CaptureUrlPolicy {
    */
   fun validateRedirect(from: URI, location: String, resolver: AddressResolver = productionResolver,
                        checkRoute: (URI) -> Unit = {}): URI {
-    val next = runCatching { from.resolve(location) }
+    val next = runCatching { from.resolve(encode(location.trim())) }
       .getOrElse { throw IllegalArgumentException("This page redirects to an invalid link") }
     validateStructure(next.toString())
     val fromScheme = from.scheme.lowercase()

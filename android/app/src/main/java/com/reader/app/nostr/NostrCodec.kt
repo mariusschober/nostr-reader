@@ -244,8 +244,8 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
       }.dns(object : Dns {
       override fun lookup(hostname: String): List<InetAddress> {
         val addresses = RelayDns.lookup(hostname).toList()
-        if (addresses.isEmpty() || addresses.any(PairingProtocol::isProhibitedAddress)) {
-          throw UnknownHostException("relay resolved to a prohibited network")
+        if (addresses.any(PairingProtocol::isProhibitedAddress)) {
+          throw ProhibitedNetworkException()
         }
         return addresses
       }
@@ -258,8 +258,8 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     relays.forEach { relay ->
       require(PairingProtocol.normalizeRelayUrl(relay) == relay)
       if (http === sharedHttp) PublicNetworkRoute.requireDirect(URI("https" + relay.removePrefix("wss")))
-      require(http.dns.lookup(URI(relay).host).isNotEmpty()) { "relay DNS lookup failed" }
     }
+    PairingProtocol.validateResolvedRelayAddresses(relays) { http.dns.lookup(it).toTypedArray() }
   }
   data class Health(val url: String, val ok: Boolean, val nip11: String?, val note: String)
 

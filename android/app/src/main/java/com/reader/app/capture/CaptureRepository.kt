@@ -80,7 +80,7 @@ class CaptureRepository(
     if (db.captureRequests().claimForFetch(id, nowMillis()) == 1) db.captureRequests().byId(id) else null
   }
 
-  suspend fun markRetryable(active: CaptureRequestEntity, code: String, message: String): CaptureRequestEntity? = db.withTransaction {
+  suspend fun markRetryable(active: CaptureRequestEntity, code: String, message: String, lastMessage: String = message): CaptureRequestEntity? = db.withTransaction {
     val now = nowMillis()
     val dao = db.captureRequests()
     val parked = dao.parkForRetry(
@@ -89,7 +89,7 @@ class CaptureRepository(
     )
     if (parked == 0 && active.attemptCount >= MAX_ATTEMPTS) {
       completeLinkOnly(active.requestId, active.generation, active.resolvedUrl,
-        active.title ?: fallbackTitle(active), message, code)
+        active.title ?: fallbackTitle(active), lastMessage, code)
     }
     dao.byId(active.requestId)
   }
@@ -155,7 +155,7 @@ class CaptureRepository(
       if (row == -1L && !db.documents().exists(documentId)) {
         throw IllegalStateException("article commit failed")
       }
-    }
+    } else db.documents().returnToInbox(documentId, current.createdAt, now)
     val updated = db.captureRequests().completeIfGeneration(
       id, generation, "completed", documentId, resolvedUrl, extracted.title.take(500), now,
     )

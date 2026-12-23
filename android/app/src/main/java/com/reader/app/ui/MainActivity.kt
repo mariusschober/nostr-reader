@@ -78,7 +78,8 @@ class MainActivity : ComponentActivity() {
   private lateinit var keys: KeystoreWrap
   private var ttsClient: TtsPlaybackClient? = null
   private var refreshTick = androidx.compose.runtime.mutableStateOf(0)
-  private var pendingShare by mutableStateOf<Ingest.SharedContent?>(null)
+  private var postponedShares by mutableStateOf(emptySet<Long>())
+  private val app get() = application as com.reader.app.ReaderApp
   private val reviewMutex = kotlinx.coroutines.sync.Mutex()
   private val exportMutex = kotlinx.coroutines.sync.Mutex()
 
@@ -128,26 +129,27 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
-    if (savedInstanceState == null || savedInstanceState.getBoolean("shareAwaitingConfirmation")) handleIncomingIntent(intent)
+    if (savedInstanceState == null) handleIncomingIntent(intent)
     window.setBackgroundDrawableResource(android.R.color.black)
     setContent {
       val loadedSettings by remember { prefs.flow }.collectAsState(initial = null)
       val settings = loadedSettings ?: return@setContent
       com.reader.app.ui.theme.ReaderTheme(settings.themeMode, settings.display) {
-      pendingShare?.let { share ->
+      // One question at a time. "Not now" (a tap outside) keeps the share for the next visit.
+      val waitingShares by remember { app.shares.waiting() }.collectAsState(initial = emptyList())
+      waitingShares.firstOrNull { it.shareId !in postponedShares }?.let { share ->
         androidx.compose.material3.AlertDialog(
-          onDismissRequest = { pendingShare = null },
+          onDismissRequest = { postponedShares = postponedShares + share.shareId },
           title = { androidx.compose.material3.Text("Add to Reader?") },
           text = { androidx.compose.material3.Text(listOfNotNull(
-            share.subject?.takeIf { it.isNotBlank() }?.take(120),
-            if (share.isHtml) "Shared HTML article" else share.text.trimStart().take(240),
+            share.subject?.take(120),
+            if (share.isHtml) "Shared HTML article" else share.preview,
           ).distinct().joinToString("\n"),
             maxLines = 5, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-          confirmButton = { androidx.compose.material3.TextButton(onClick = {
-            pendingShare = null
-            importShared(share)
-          }) { androidx.compose.material3.Text("Add to Inbox") } },
-          dismissButton = { androidx.compose.material3.TextButton(onClick = { pendingShare = null }) { androidx.compose.material3.Text("Cancel") } },
+          confirmButton = { androidx.compose.material3.TextButton(onClick = { importShared(share.shareId) }) { androidx.compose.material3.Text("Add to Inbox") } },
+          dismissButton = { androidx.compose.material3.TextButton(onClick = {
+            app.persistenceScope.launch { app.shares.discard(share.shareId) }
+          }) { androidx.compose.material3.Text("Don’t add") } },
         )
       }
       var savedRoutes by rememberSaveable { mutableStateOf("[]") }
@@ -361,10 +363,10 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@rememberLauncherForActivityResult
         lifecycleScope.launch {
           try {
-            val id = Ingest.importFile(this@MainActivity, uri, uri.lastPathSegment ?: "file")
-            feedback("Added to Reader")
+            val saved = Ingest.importFile(this@MainActivity, uri, uri.lastPathSegment ?: "file")
+            feedback(saved.message)
             refresh()
-            go(Route.Reader(id))
+            go(Route.Reader(saved.documentId))
           } catch (e: Exception) {
             feedback("Import failed: ${e.message?.take(120)}")
           }
@@ -467,7 +469,7 @@ class MainActivity : ComponentActivity() {
             onOpenArticleHighlights = { go(Route.ArticleHighlights(it)) },
             onSample = { lifecycleScope.launch {
               val existing = lists.values.flatten().find { it.title == "Welcome to Reader" }
-              val id = existing?.documentId ?: Ingest.importPasted(this@MainActivity, WELCOME_MARKDOWN)
+              val id = existing?.documentId ?: Ingest.importPasted(this@MainActivity, WELCOME_MARKDOWN).documentId
               prefs.setWelcomeShown(); refresh(); go(Route.Reader(id))
             } },
             captures = captures,
@@ -546,39 +548,13 @@ class MainActivity : ComponentActivity() {
           onPasteText = { text ->
             lifecycleScope.launch {
               try {
-                when (val kind = com.reader.app.capture.ShareIntentClassifier.classify(text, null, Ingest::looksLikeMarkdown)) {
-                  is com.reader.app.capture.ShareClassification.SingleUrl,
-                  is com.reader.app.capture.ShareClassification.SubjectPlusUrl -> {
-                    val url = when (kind) {
-                      is com.reader.app.capture.ShareClassification.SingleUrl -> kind.url
-                      is com.reader.app.capture.ShareClassification.SubjectPlusUrl -> kind.url
-                      else -> text.trim()
-                    }
-                    val titleHint = when (kind) {
-                      is com.reader.app.capture.ShareClassification.SingleUrl -> kind.titleHint
-                      is com.reader.app.capture.ShareClassification.SubjectPlusUrl -> kind.titleHint
-                      else -> null
-                    }
-                    val request = try {
-                      com.reader.app.capture.CaptureRepository(db).getOrCreate(url, titleHint, "paste")
-                    } catch (e: IllegalArgumentException) {
-                      val id = Ingest.importPasted(this@MainActivity, text)
-              feedback("That link didn’t open, so we kept the text.")
-                      refresh()
-                      go(Route.Reader(id))
-                      return@launch
-                    }
-                    com.reader.app.capture.CaptureWorker.scheduleById(this@MainActivity, request.requestId)
-                    feedback("Link saved — fetching article")
-                    refresh()
-                    observeCaptureForTruthfulToast(request.requestId)
-                  }
-                  else -> {
-                    val id = Ingest.importPasted(this@MainActivity, text)
-                    feedback("Added to Reader")
-                    refresh()
-                    go(Route.Reader(id))
-                  }
+                val saved = Ingest.save(this@MainActivity, Ingest.SharedContent(text, null, false, "paste"))
+                if (saved is Ingest.Saved.Link) com.reader.app.capture.CaptureWorker.scheduleById(this@MainActivity, saved.requestId)
+                feedback(saved.message)
+                refresh()
+                when (saved) {
+                  is Ingest.Saved.Article -> go(Route.Reader(saved.documentId))
+                  is Ingest.Saved.Link -> observeCaptureForTruthfulToast(saved.requestId)
                 }
               } catch (e: Exception) {
                 feedback("Paste failed: " + (e.message?.take(120) ?: "unknown"))
@@ -975,65 +951,32 @@ class MainActivity : ComponentActivity() {
 
 
   private fun handleIncomingIntent(intent: Intent) {
-    pendingShare = try { Ingest.handleIntentText(intent) } catch (_: RuntimeException) { null }
+    // Opened again from the list of recent apps, Android repeats the old share.
+    if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+    val shared = try { Ingest.handleIntentText(intent) } catch (_: RuntimeException) { null } ?: return
+    app.persistenceScope.launch {
+      try { app.shares.add(shared) }
+      catch (e: kotlinx.coroutines.CancellationException) { throw e }
+      catch (e: IllegalArgumentException) { tell("Couldn’t take this share: ${e.message?.take(120)}") }
+      catch (_: Exception) { tell("Couldn’t take this share. Only text files work.") }
+    }
   }
 
-  override fun onSaveInstanceState(outState: Bundle) {
-    super.onSaveInstanceState(outState)
-    outState.putBoolean("shareAwaitingConfirmation", pendingShare != null)
-  }
+  private fun tell(message: String) = Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
 
-  private fun importShared(shared: Ingest.SharedContent) {
-    val (text, subject, isHtml, sourceType) = shared
-    lifecycleScope.launch {
+  /** Belongs to the app, not to this screen: turning the phone does not stop an import. */
+  private fun importShared(id: Long) {
+    app.persistenceScope.launch {
       try {
-        if (isHtml) {
-          Ingest.importHtml(this@MainActivity, text, sourceType)
-          Toast.makeText(this@MainActivity, "Saved. Find it in Inbox.", Toast.LENGTH_SHORT).show()
-          refreshTick.value++
-          return@launch
-        }
-        when (val kind = withContext(Dispatchers.Default) {
-          com.reader.app.capture.ShareIntentClassifier.classify(text, subject, Ingest::looksLikeMarkdown)
-        }) {
-          is com.reader.app.capture.ShareClassification.SingleUrl,
-          is com.reader.app.capture.ShareClassification.SubjectPlusUrl -> {
-            val url = when (kind) {
-              is com.reader.app.capture.ShareClassification.SingleUrl -> kind.url
-              is com.reader.app.capture.ShareClassification.SubjectPlusUrl -> kind.url
-              else -> text.trim()
-            }
-            val titleHint = when (kind) {
-              is com.reader.app.capture.ShareClassification.SingleUrl -> kind.titleHint
-              is com.reader.app.capture.ShareClassification.SubjectPlusUrl -> kind.titleHint
-              else -> subject
-            }
-            // Durable commit before network and before saying saved.
-            val request = try {
-              com.reader.app.capture.CaptureRepository(com.reader.app.data.ReaderDb.get(this@MainActivity))
-                .getOrCreate(url, titleHint, sourceType)
-            } catch (e: IllegalArgumentException) {
-              // Structurally invalid URL: fall back to existing text import,
-              // and say so — the link was kept as text, not fetched.
-              Ingest.importSharedText(this@MainActivity, text, sourceType, subject)
-              Toast.makeText(this@MainActivity, "Link not valid — saved as text instead", Toast.LENGTH_LONG).show()
-              refreshTick.value++
-              return@launch
-            }
-            com.reader.app.capture.CaptureWorker.scheduleById(this@MainActivity, request.requestId)
-            Toast.makeText(this@MainActivity, "Link saved — fetching article", Toast.LENGTH_SHORT).show()
-            refreshTick.value++
-            observeCaptureForTruthfulToast(request.requestId)
-          }
-          else -> {
-            Ingest.importSharedText(this@MainActivity, text, sourceType, subject)
-            Toast.makeText(this@MainActivity, "Added to Reader", Toast.LENGTH_SHORT).show()
-            refreshTick.value++
-          }
-        }
+        val saved = app.shares.import(id) ?: return@launch
+        if (saved is Ingest.Saved.Link) com.reader.app.capture.CaptureWorker.scheduleById(applicationContext, saved.requestId)
+        tell(saved.message)
+        refreshTick.value++
+        if (saved is Ingest.Saved.Link) observeCaptureForTruthfulToast(saved.requestId)
       } catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) {
-        Toast.makeText(this@MainActivity, "Import failed", Toast.LENGTH_LONG).show()
+        postponedShares = postponedShares + id
+        tell("Couldn’t add this share: ${e.message?.take(120) ?: "unknown problem"}")
       }
     }
   }
@@ -1047,7 +990,10 @@ class MainActivity : ComponentActivity() {
         } ?: return@launch
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
         when (row.state) {
-          "completed" -> notices.show("Ready to read.")
+          "completed" -> {
+            val before = row.documentId?.let { db.documents().metadataById(it) }?.let { it.capturedAt < row.createdAt } == true
+            notices.show(if (before) "Already in Reader. You find it in your Inbox." else "Ready to read.")
+          }
           "link_only" -> notices.show("Link saved — ${row.errorMessage?.take(120) ?: "article text unavailable"}")
           "failed" -> notices.show(row.errorMessage?.take(120) ?: "Couldn’t fetch this article.")
           else -> return@launch

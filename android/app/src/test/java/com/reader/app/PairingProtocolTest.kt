@@ -291,4 +291,17 @@ class PairingProtocolTest {
     } catch (_: IllegalArgumentException) {
     }
   }
+
+  @Test fun aRelayThatIsDownDoesNotBlockPairingButAPrivateOneDoes() {
+    val public = arrayOf(java.net.InetAddress.getByName("93.184.216.34"))
+    val relays = listOf("wss://a.example", "wss://b.example", "wss://c.example")
+    PairingProtocol.validateResolvedRelayAddresses(relays) { if (it == "a.example") throw java.net.UnknownHostException() else public }
+    for (resolver in listOf<(String) -> Array<java.net.InetAddress>>(
+      { if (it == "c.example") public else throw java.net.UnknownHostException() },
+      { if (it == "c.example") arrayOf(java.net.InetAddress.getByName("10.0.0.1")) else public },
+      { if (it == "c.example") throw com.reader.app.nostr.ProhibitedNetworkException() else public },
+    )) {
+      try { PairingProtocol.validateResolvedRelayAddresses(relays, resolver); fail() } catch (_: IllegalArgumentException) { }
+    }
+  }
 }

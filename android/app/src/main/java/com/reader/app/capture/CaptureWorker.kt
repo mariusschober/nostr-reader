@@ -91,7 +91,7 @@ class CaptureWorker(
       repo.completeLinkOnly(active.requestId, active.generation, active.resolvedUrl, active.subjectTitle, human, e.code)
       return Result.success()
     }
-    val after = repo.markRetryable(active, e.code, human)
+    val after = repo.markRetryable(active, e.code, human, humanMessage(e, last = true))
     return if (after?.state == "pending") Result.retry() else Result.success()
   }
 
@@ -143,7 +143,15 @@ class CaptureWorker(
       } catch (_: Exception) { /* best-effort cold-start sweep */ }
     }
 
-    internal fun humanMessage(e: CaptureException): String = when (e.code) {
+    internal fun humanMessage(e: CaptureException, last: Boolean = false): String = when (e.code) {
+      "site_refused" -> "This site refused Reader. The link is kept — open the original instead."
+      "insecure_only" -> "This site only offers an unencrypted connection, which Reader does not use. The link is kept — open the original instead."
+      "tls_retryable" -> if (last) "This site’s secure connection could not be verified. The link is kept."
+        else "This site’s secure connection could not be verified; Reader will try again."
+      "rate_limited_retryable" -> if (last) "This site limits how often it answers. The link is kept."
+        else "This site limits how often it answers; Reader will try again later."
+      "server_error_retryable" -> if (last) "This site keeps reporting an error. The link is kept."
+        else "This site reported an error; Reader will try again."
       "access_denied" -> "This page needs a login or subscription; Reader does not bypass access controls. The link is kept — open the original instead."
       "not_found" -> "This page was not found (404). The link is kept."
       "unsupported_mime" -> e.message?.substringAfter(": ") ?: "This link is not an article page. The link is kept."
@@ -151,8 +159,9 @@ class CaptureWorker(
       "prohibited_destination" -> "This link points somewhere Reader will not fetch (private/local address or insecure redirect). The link is kept."
       "body_too_large" -> "This page is too large to capture. The link is kept — open the original instead."
       "empty_page" -> "This page has no readable content. The link is kept."
-      "timeout_retryable", "dns_retryable", "network_retryable", "rate_limited_retryable", "server_error_retryable" ->
-        "You're offline or the site is unavailable; Reader will retry automatically."
+      "timeout_retryable", "dns_retryable", "network_retryable", "connection_refused_retryable" ->
+        if (last) "The site could not be reached after several tries. The link is kept."
+        else "You’re offline or the site is unavailable; Reader will retry automatically."
       else -> e.message?.substringAfter(": ") ?: "Capture failed; the link is kept."
     }
   }

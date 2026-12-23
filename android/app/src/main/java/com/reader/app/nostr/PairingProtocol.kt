@@ -44,6 +44,9 @@ data class ValidatedPairingRequest(
   val capabilities: Set<String>,
 )
 
+/** The name was found, and it points into a private network. */
+class ProhibitedNetworkException : java.net.UnknownHostException("relay resolves to a prohibited network")
+
 /** Strict, network-free QR validation. DNS destinations are checked before connect. */
 object PairingProtocol {
   private val exactFields = setOf(
@@ -157,18 +160,27 @@ object PairingProtocol {
     }
   }
 
-  /** Resolve before WebSocket creation and reject if any answer is non-public. */
+  /**
+   * Resolve before WebSocket creation and reject if any answer is non-public. A relay
+   * that cannot be found right now is no reason to refuse the code, as long as enough
+   * others can: every connection checks its own address again.
+   */
   fun validateResolvedRelayAddresses(
     relays: List<String>,
     resolver: (String) -> Array<InetAddress> = RelayDns::lookup,
   ) {
+    var found = 0
     for (relay in relays) {
       val host = URI(relay).host ?: throw IllegalArgumentException("relay URL has invalid host")
       val addresses = try { resolver(host) }
       catch (error: InterruptedException) { throw error }
-      catch (_: Exception) { throw IllegalArgumentException("relay DNS lookup failed") }
-      require(addresses.isNotEmpty() && addresses.none(::isProhibitedAddress)) { "relay resolves to a prohibited network" }
+      catch (error: ProhibitedNetworkException) { throw IllegalArgumentException(error.message) }
+      catch (_: Exception) { continue }
+      if (addresses.isEmpty()) continue
+      require(addresses.none(::isProhibitedAddress)) { "relay resolves to a prohibited network" }
+      found++
     }
+    require(found >= minOf(2, relays.size)) { "relay DNS lookup failed" }
   }
 
   fun validateRequest(

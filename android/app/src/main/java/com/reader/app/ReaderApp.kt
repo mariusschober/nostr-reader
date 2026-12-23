@@ -15,6 +15,7 @@ open class ReaderApp : Application() {
     com.reader.app.data.HighlightRepository(com.reader.app.data.ReaderDb.get(this))::saveSelection) }
   val articles by lazy { com.reader.app.data.ArticleRepository(com.reader.app.data.ReaderDb.get(this)) }
   val progress by lazy { com.reader.app.data.ProgressWriter(com.reader.app.data.ReaderDb.get(this)) }
+  val shares by lazy { com.reader.app.sync.ShareQueue(this) }
   suspend fun deleteArticle(id: String) {
     progress.discard(id)
     articles.delete(id)
@@ -29,6 +30,7 @@ open class ReaderApp : Application() {
     SyncWorker.schedule(this)
     // Offline URL captures survive restart: re-enqueue durable active work.
     persistenceScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      runCatching { shares.resume() }
       runCatching { com.reader.app.capture.CaptureWorker.rescheduleActive(this@ReaderApp) }
     }
   }

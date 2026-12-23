@@ -8,6 +8,7 @@ import com.reader.app.core.ReaderCore
 import com.reader.app.core.SearchQuery
 import com.reader.app.data.MIGRATION_11_12
 import com.reader.app.data.MIGRATION_12_13
+import com.reader.app.data.MIGRATION_13_14
 import com.reader.app.data.ReaderDb
 import com.reader.app.data.RecentsStore
 import com.reader.app.data.SearchDao
@@ -141,7 +142,7 @@ class SearchInstrumentedTest {
     }
     helper.runMigrationsAndValidate(name, 12, true, MIGRATION_11_12).close()
     val migrated = Room.databaseBuilder(context, ReaderDb::class.java, name)
-      .addMigrations(MIGRATION_11_12, MIGRATION_12_13)
+      .addMigrations(MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
       .build()
     try {
       runBlocking {

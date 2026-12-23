@@ -773,6 +773,19 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
   }
 }
 
+/** Version 13 -> 14: shares wait in a table of their own until the reader decides. */
+val MIGRATION_13_14 = object : Migration(13, 14) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    db.execSQL(
+      """CREATE TABLE IF NOT EXISTS pending_shares (
+        shareId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, preview TEXT NOT NULL, subject TEXT,
+        isHtml INTEGER NOT NULL, sourceType TEXT NOT NULL, fileName TEXT NOT NULL,
+        accepted INTEGER NOT NULL, receivedAt INTEGER NOT NULL
+      )""".trimIndent(),
+    )
+  }
+}
+
 @Database(
   entities = [
     DocumentEntity::class,
@@ -791,8 +804,9 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
     LabelEntity::class,
     DocumentLabelEntity::class,
     ReadingDayEntity::class,
+    com.reader.app.sync.PendingShareEntity::class,
   ],
-  version = 13,
+  version = 14,
   exportSchema = true,
 )
 abstract class ReaderDb : RoomDatabase() {
@@ -811,6 +825,7 @@ abstract class ReaderDb : RoomDatabase() {
   abstract fun search(): SearchDao
   abstract fun labels(): LabelDao
   abstract fun readingStats(): ReadingStatsDao
+  abstract fun pendingShares(): com.reader.app.sync.PendingShareDao
 
   /**
    * Document insert that also maintains the FTS index in the same transaction.
@@ -841,7 +856,7 @@ abstract class ReaderDb : RoomDatabase() {
     private var instance: ReaderDb? = null
     fun get(ctx: Context): ReaderDb = instance ?: synchronized(this) {
       instance ?: Room.databaseBuilder(ctx.applicationContext, ReaderDb::class.java, "reader.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
         .addCallback(object : Callback() {
           override fun onCreate(db: SupportSQLiteDatabase) {
             com.reader.app.data.SearchFtsSupport.ensureTable(db)

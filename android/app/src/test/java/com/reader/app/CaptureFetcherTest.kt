@@ -93,7 +93,7 @@ class CaptureFetcherTest {
       CaptureFetcher(downgrade, publicLoopbackResolver()).fetch("https://example.com/a")
       fail("downgrade must reject")
     } catch (e: CaptureException) {
-      assertEquals("prohibited_destination", e.code)
+      assertEquals("insecure_only", e.code)
     }
     val private = object : CaptureHttp {
       override suspend fun get(url: String, totalTimeoutSecs: Long) =
@@ -121,12 +121,12 @@ class CaptureFetcherTest {
   }
 
   @Test fun accessDeniedIsPermanentPaywallHonest() = runBlocking {
-    for (code in listOf(401, 403)) {
+    for ((code, name) in listOf(401 to "access_denied", 403 to "site_refused")) {
       try {
         CaptureFetcher(fake(code = code), publicLoopbackResolver()).fetch("https://example.com/a")
         fail("must reject $code")
       } catch (e: CaptureException) {
-        assertEquals("access_denied", e.code)
+        assertEquals(name, e.code)
         assertFalse(e.retryable)
       }
     }
@@ -208,6 +208,42 @@ class CaptureFetcherTest {
       assertTrue(server.requestCount == 1) // no subresource fetches
     } finally {
       server.shutdown()
+    }
+  }
+
+  @Test fun httpLinksAreAskedForOverHttpsOnly() = runBlocking {
+    val asked = mutableListOf<String>()
+    val page = CaptureFetcher(fake(body = articleHtml()) { asked += it } .let { inner ->
+      object : CaptureHttp {
+        override suspend fun get(url: String, totalTimeoutSecs: Long): CaptureHttp.Response {
+          asked += url
+          return inner.get(url, totalTimeoutSecs)
+        }
+      }
+    }, publicLoopbackResolver()).fetch("http://example.com:80/a?b=1")
+    assertEquals("https://example.com/a?b=1", page.finalUrl)
+    assertTrue(asked.all { it.startsWith("https://") })
+  }
+
+  @Test fun aSiteWithoutHttpsIsNamedAsSuch() = runBlocking {
+    for (code in listOf("connection_refused_retryable", "tls_retryable")) {
+      val http = object : CaptureHttp {
+        override suspend fun get(url: String, totalTimeoutSecs: Long): CaptureHttp.Response = throw CaptureException(code, "x", true)
+      }
+      try { CaptureFetcher(http, publicLoopbackResolver()).fetch("http://example.com/a"); fail() }
+      catch (e: CaptureException) { assertEquals("insecure_only", e.code); assertFalse(e.retryable) }
+      // An https link with the same trouble may work again later.
+      try { CaptureFetcher(http, publicLoopbackResolver()).fetch("https://example.com/a"); fail() }
+      catch (e: CaptureException) { assertEquals(code, e.code); assertTrue(e.retryable) }
+    }
+  }
+
+  @Test fun theLastMessageDoesNotPromiseAnotherTry() {
+    for (code in listOf("timeout_retryable", "dns_retryable", "network_retryable", "connection_refused_retryable", "tls_retryable",
+      "rate_limited_retryable", "server_error_retryable")) {
+      val error = CaptureException(code, "x", true)
+      assertTrue(com.reader.app.capture.CaptureWorker.humanMessage(error).contains(Regex("retry|try again")))
+      assertFalse(com.reader.app.capture.CaptureWorker.humanMessage(error, last = true).contains(Regex("retry|try again")))
     }
   }
 }
