@@ -266,6 +266,14 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     onAtEnd(isAtEnd())
   }
 
+  /** Whether a tap is in the empty space before or after the words of its line; the nearest letter is not meant then. */
+  private fun besideLine(x: Float, y: Float): Boolean {
+    val layout = body.layout ?: return false
+    val line = layout.getLineForVertical((y.toInt() + body.scrollY - body.totalPaddingTop).coerceAtLeast(0))
+    val at = x - body.totalPaddingLeft
+    return at < layout.getLineLeft(line) - dp(12) || at > layout.getLineRight(line) + dp(12)
+  }
+
   /** Where the picture stands whose line is at height [y] of the view. */
   private fun pictureAt(y: Float): Int? {
     val layout = body.layout ?: return null
@@ -625,6 +633,11 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
           when {
             // Beside the text there is nothing to open.
             fromMargin -> if (edgeTaps) turnPage(event.x > body.width / 2) else onTap()
+            picture == null && table < 0 && besideLine(event.x, event.y) -> when {
+              edgeTaps && event.x < body.width * EDGE -> turnPage(false)
+              edgeTaps && event.x > body.width * (1 - EDGE) -> turnPage(true)
+              else -> onTap()
+            }
             hits.isNotEmpty() -> onMark(hits.map { it.id })
             picture != null -> onPicture(picture)
             link != null -> activateLink(link)

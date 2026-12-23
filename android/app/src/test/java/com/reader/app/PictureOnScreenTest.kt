@@ -188,6 +188,19 @@ class PictureOnScreenTest {
     assertNull(started.nextStartedActivity)
   }
 
+  @Test fun aTapBehindTheEndOfALineOpensNoLink() {
+    show("[Short link](https://e.org/a)\n\nMore text.", emptyMap()); load(); drawn()
+    val started = shadowOf(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>())
+    var taps = 0
+    view.onTap = { taps++ }
+    val y = body.totalPaddingTop + body.layout.getLineBottom(0) / 2f
+    tapAt(body.left + body.layout.getLineRight(0) + 60, y, 2_000)
+    assertEquals(1, taps)
+    assertNull(started.nextStartedActivity)
+    tapAt(body.left + body.layout.getLineRight(0) / 2, y, 6_000)
+    assertEquals("the link itself still opens", 1, taps)
+  }
+
   @Test fun closingAPictureLeavesThePageWhereItWas() {
     val words = (1..30).joinToString("\n\n") { "Paragraph number $it of the text." }
     show("$words\n\n![A cat](https://e.org/cat.png)\n\n$words", mapOf("https://e.org/cat.png" to plain(Color.RED, 700, 900)))
