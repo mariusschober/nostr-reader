@@ -70,6 +70,13 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       canvas.restore()
       frame.trim(shown)
     }
+    /**
+     * A text view that gets the focus back puts its unseen cursor where it was last tapped and scrolls
+     * there, for example when a picture closes. Only the reader moves the page; a selection may.
+     */
+    override fun bringPointIntoView(offset: Int): Boolean = selectionStart != selectionEnd && super.bringPointIntoView(offset)
+    override fun bringPointIntoView(offset: Int, requestRectWithoutFocus: Boolean): Boolean =
+      selectionStart != selectionEnd && super.bringPointIntoView(offset, requestRectWithoutFocus)
     override fun onSelectionChanged(start: Int, end: Int) {
       super.onSelectionChanged(start, end)
       changed?.invoke(start, end)
@@ -616,6 +623,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
             !pen && !atEdge && pictures?.pictures?.get(com.reader.app.nostr.Reader3.pictureKey(shown.url))?.file?.exists() == true
           }
           when {
+            // Beside the text there is nothing to open.
+            fromMargin -> if (edgeTaps) turnPage(event.x > body.width / 2) else onTap()
             hits.isNotEmpty() -> onMark(hits.map { it.id })
             picture != null -> onPicture(picture)
             link != null -> activateLink(link)
@@ -650,7 +659,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         if (pinEnd) body.scrollTo(0, maxScrollY())
         else if (anchor != null && layout != null && value != null) {
           val offset = value.offset(anchor.blockId, anchor.charOffset).coerceIn(0, body.length())
-          body.scrollTo(0, (layout.getLineTop(layout.getLineForOffset(offset)) + body.paddingTop - newHeight / 3).coerceIn(0, maxScrollY()))
+          body.scrollTo(0, (layout.inLine(offset, pendingViewportWithin) + body.paddingTop - newHeight / 3).coerceIn(0, maxScrollY()))
         }
       }
     }
@@ -659,6 +668,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
 
   private var pendingViewportAnchor: SemanticCursor? = null
   private var pendingViewportAtEnd = false
+  private var pendingViewportWithin = 0f
   private fun clearIdleTextCursor() {
     // TextView otherwise brings its initial collapsed cursor (offset zero)
     // into view after a resize, overriding our semantic reading position.
@@ -673,7 +683,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     super.dispatchWindowFocusChanged(hasFocus)
   }
   fun retainPassageOnLayout(pinEnd: Boolean = false) {
-    pendingViewportAnchor = currentCursor(); pendingViewportAtEnd = pinEnd
+    pendingViewportAnchor = currentCursor(); pendingViewportAtEnd = pinEnd; pendingViewportWithin = withinLine()
     clearIdleTextCursor()
   }
   private var displayGeneration = 0L
@@ -685,6 +695,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     if (changed) { flushSelection(); clearSelection() }
     monoRunLayout = null
     val saved = if (!changed) currentCursor() else initial
+    val within = if (!changed) withinLine() else 0f
     documentId = id
     projection = value
     pictures?.let { it.spacing = settings.lineHeightMultiplier(); it.monochrome = monochrome; it.ground = background }
@@ -721,7 +732,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
           val layout = body.layout
           if (layout != null && saved != null) {
             val offset = value.offset(saved.blockId, saved.charOffset).coerceIn(0, body.length())
-            val y = layout.getLineTop(layout.getLineForOffset(offset)) + body.paddingTop - body.height / 3
+            val y = layout.inLine(offset, within) + body.paddingTop - body.height / 3
             val maxY = (layout.height + body.totalPaddingTop + body.totalPaddingBottom - body.height).coerceAtLeast(0)
             body.scrollTo(0, y.coerceIn(0, maxY))
           }
@@ -877,6 +888,15 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val layout = body.layout ?: return null
     val line = layout.getLineForVertical((body.scrollY + body.height / 3 - body.paddingTop).coerceAtLeast(0))
     return value.cursor(documentId, layout.getLineStart(line))
+  }
+
+  /** How far into its line the place of [currentCursor] is, 0 to 1. The line of a picture can be as high as the screen. */
+  private fun withinLine(): Float {
+    val layout = body.layout ?: return 0f
+    val at = (body.scrollY + body.height / 3 - body.paddingTop).coerceAtLeast(0)
+    val line = layout.getLineForVertical(at)
+    return if (layout.pictureStart(line) == null) 0f
+      else ((at - layout.getLineTop(line)).toFloat() / (layout.getLineBottom(line) - layout.getLineTop(line)).coerceAtLeast(1)).coerceIn(0f, 1f)
   }
 
   fun reportCursor() {
@@ -1298,6 +1318,11 @@ private class ArticleLink(private val target: String, private val underline: Boo
     paint.color = paint.linkColor
     if (underline) paint.isUnderlineText = true
   }
+}
+
+private fun Layout.inLine(offset: Int, within: Float): Int {
+  val line = getLineForOffset(offset)
+  return getLineTop(line) + ((getLineBottom(line) - getLineTop(line)) * within).toInt()
 }
 
 private fun Layout.pictureStart(line: Int): Int? = (text as? Spanned)?.let { all ->

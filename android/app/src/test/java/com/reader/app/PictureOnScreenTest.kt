@@ -142,8 +142,9 @@ class PictureOnScreenTest {
   }
 
   private val long = (1..60).joinToString("\n\n") { "Paragraph number $it of a text that is long enough to go over more than one line on the screen of a phone." }
-  private fun tap(x: Float, time: Long) {
-    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) MotionEvent.obtain(time, time + 10, action, x, height / 2f, 0).let { view.dispatchTouchEvent(it); it.recycle() }
+  private fun tap(x: Float, time: Long) = tapAt(x, height / 2f, time)
+  private fun tapAt(x: Float, y: Float, time: Long) {
+    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) MotionEvent.obtain(time, time + 10, action, x, y, 0).let { view.dispatchTouchEvent(it); it.recycle() }
     shadowOf(Looper.getMainLooper()).idle()
   }
 
@@ -175,6 +176,36 @@ class PictureOnScreenTest {
     tap(2f, 6_000)
     assertEquals(0, body.scrollY)
     assertEquals(body.selectionStart, body.selectionEnd)
+  }
+
+  @Test fun aTapInTheMarginOpensNoLink() {
+    show((1..60).joinToString("\n\n") { "[A link that is long enough to go over more than one line on the screen of a phone $it](https://e.org/$it)." }, emptyMap()); load(); drawn()
+    val started = shadowOf(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>())
+    var taps = 0
+    view.onTap = { taps++ }
+    for (step in 0 until 5) tap(width - 2f, 2_000L * (step + 1))
+    assertEquals(5, taps)
+    assertNull(started.nextStartedActivity)
+  }
+
+  @Test fun closingAPictureLeavesThePageWhereItWas() {
+    val words = (1..30).joinToString("\n\n") { "Paragraph number $it of the text." }
+    show("$words\n\n![A cat](https://e.org/cat.png)\n\n$words", mapOf("https://e.org/cat.png" to plain(Color.RED, 700, 900)))
+    load(); drawn()
+    val line = body.layout.getLineForOffset(body.text.indexOf("[A cat]"))
+    // The picture is cut off by the lower edge.
+    val at = body.layout.getLineTop(line) - height + 300
+    body.scrollTo(0, at)
+    var opened = 0
+    view.onPicture = { opened++ }
+    tapAt(width / 2f, height - 100f, 2_000)
+    assertEquals(1, opened)
+    view.dispatchWindowFocusChanged(false)
+    body.clearFocus(); body.requestFocus()
+    view.dispatchWindowFocusChanged(true)
+    shadowOf(Looper.getMainLooper()).idle()
+    body.viewTreeObserver.dispatchOnPreDraw(); load()
+    assertEquals(at, body.scrollY)
   }
 
   @Test fun theTextForgetsWhereItWasTappedWhenAPictureOpensOverIt() {

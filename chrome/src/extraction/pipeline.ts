@@ -276,7 +276,11 @@ function readShownPictures(live: Document, clean: Document): void {
     // One dot that was really loaded, not one that stands in for a picture still to come, only counts readers.
     const dot = naturalWidth > 0 && naturalWidth <= 2 && naturalHeight <= 2 && !image.closest("picture") &&
       ![...image.attributes].some(({ name }) => /srcset|^data-/.test(name));
-    if (declared || dot) { counters.push(copy); continue; }
+    // A blocker stops the counter instead, and nothing is left of it on the page.
+    const box = image.getBoundingClientRect?.();
+    const blocked = !naturalWidth && !!box && box.width <= 2 && box.height <= 2 &&
+      /(?:^|[/._-])(?:count|counter|pixel|beacon|track|tracker|tracking)(?=[/._-])/i.test(image.getAttribute("src")?.replace(/^https?:\/\//i, "") ?? "");
+    if (declared || dot || blocked) { counters.push(copy); continue; }
     if (image.checkVisibility?.() !== true) continue;
     // "s:hidden" means hidden on small screens. The extractor takes it for hidden, but here it is shown.
     for (let node: Element | null = copy; node && node !== clean.body; node = node.parentElement) {
