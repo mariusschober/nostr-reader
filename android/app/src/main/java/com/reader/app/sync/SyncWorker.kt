@@ -126,7 +126,10 @@ class ReaderSyncSession(private val applicationContext: Context) {
       val pairingRetryNeeded = PairingCoordinator(applicationContext, db, keys, relays).processDue()
       val channels = db.channels().active()
       Log.i("NostrReaderSync", "activeChannels=${channels.size}")
-      val tm = TransferManager(db)
+      val app = applicationContext as com.reader.app.ReaderApp
+      app.link.tidy()
+      app.pictures.tidy()
+      val tm = TransferManager(db, link = app.link)
       val ackDispatcher = AckDispatcher(db, tm, relays)
       var ackRetryNeeded = false
       var receiveFailed = false
@@ -162,9 +165,12 @@ class ReaderSyncSession(private val applicationContext: Context) {
             if (result.incomplete) coverageIncomplete = true
             ackSignals.close()
             acknowledger.join()
+            // After reading: what this phone has to say already takes the news into account.
+            if (app.link.dispatch(ch, seckey, relayList, { lease.check(db) }, relays::accepts)) ackRetryNeeded = true
           } finally { lease.close() }
         }
       }
+      if (PictureStore.allowed(applicationContext)) app.pictures.fetchDue()
       // Incomplete history coverage (budget-limited, not failed) is health
       // info, not a transport failure: it resumes on the next periodic run
       // without busy-looping retry. Only transport/ACK failures retry now.
@@ -205,7 +211,8 @@ class ReaderSyncSession(private val applicationContext: Context) {
     }.collectLatest { channels ->
         if (channels.isEmpty()) return@collectLatest
         coroutineScope {
-          val tm = TransferManager(db)
+          val app = applicationContext as com.reader.app.ReaderApp
+          val tm = TransferManager(db, link = app.link)
           val ackDispatcher = AckDispatcher(db, tm, relays)
           for (ch in channels) {
             val seckey = openActiveChannelKeyOrRevoke(db, keys, ch) ?: continue
@@ -215,6 +222,13 @@ class ReaderSyncSession(private val applicationContext: Context) {
               try {
                 lease.check(db)
                 withForegroundQueues { intakeQueue, ackSignals ->
+                  val heard = Channel<Unit>(Channel.CONFLATED)
+                  launch(Dispatchers.IO) {
+                    for (signal in heard) {
+                      runCatching { app.link.dispatch(ch, seckey, relayList, { lease.check(db) }, relays::accepts) }
+                      runCatching { if (PictureStore.allowed(applicationContext)) app.pictures.fetchDue() }
+                    }
+                  }.invokeOnCompletion { heard.cancel() }
                   launch(Dispatchers.IO) {
                     for (signal in ackSignals) {
                       runCatching { ackDispatcher.dispatch(ch, seckey, relayList, lease) }
@@ -223,7 +237,7 @@ class ReaderSyncSession(private val applicationContext: Context) {
                   val consumer = launch(Dispatchers.IO) {
                     for (ev in intakeQueue) {
                       try {
-                        val intake = tm.ingestForSync(ev, ch.channelId, ch.trustedSenderPubkey, seckey) { lease.check(db) }
+                        val intake = tm.ingestForSync(ev, ch.channelId, ch.trustedSenderPubkey, seckey, { heard.trySend(Unit) }) { lease.check(db) }
                         if (intake != null) ackSignals.trySend(Unit)
                       } catch (error: CancellationException) { throw error }
                       catch (_: Exception) { }
@@ -362,6 +376,40 @@ internal suspend fun scanRelays(
     if (staged != null) ask(waiting.filter { (known[it]?.completedAt ?: 0) * 1000 < staged })
   }
   ScanResult(read, failed, read >= needed, incomplete)
+}
+
+/** Only what this phone has to say, without looking for anything new. */
+internal suspend fun tellDevices(app: com.reader.app.ReaderApp): Boolean {
+  val db = ReaderDb.get(app)
+  val keys = KeystoreWrap(app)
+  var waiting = false
+  for (channel in db.channels().active()) {
+    if (db.links().peer(channel.channelId)?.can("state-1") != true) continue
+    val key = openActiveChannelKeyOrRevoke(db, keys, channel) ?: continue
+    val relays = runCatching { validatedChannelRelays(channel, key) }.getOrNull() ?: continue
+    coroutineScope {
+      val lease = ChannelLease.acquire(channel, kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!)
+      try { if (app.link.dispatch(channel, key, relays, { lease.check(db) }, app.relayClient::accepts)) waiting = true } finally { lease.close() }
+    }
+  }
+  return waiting
+}
+
+private suspend fun RelayClient.accepts(url: String, event: NostrEvent, key: ByteArray): Boolean =
+  runInterruptible(Dispatchers.IO) { publishDetailed(url, event, 10, key) }.accepted
+
+/** Runs shortly after the reader leaves the app. */
+class TellDevicesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+  override suspend fun doWork(): Result {
+    val waiting = try { tellDevices(applicationContext as com.reader.app.ReaderApp) } catch (error: CancellationException) { throw error } catch (_: Exception) { true }
+    return if (waiting && runAttemptCount < 4) Result.retry() else Result.success()
+  }
+
+  companion object {
+    fun schedule(ctx: Context) = WorkManager.getInstance(ctx).enqueueUniqueWork("reader-tell", ExistingWorkPolicy.REPLACE,
+      OneTimeWorkRequestBuilder<TellDevicesWorker>().setInitialDelay(20, TimeUnit.SECONDS)
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+  }
 }
 
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {

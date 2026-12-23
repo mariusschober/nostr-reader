@@ -16,9 +16,23 @@ open class ReaderApp : Application() {
   val articles by lazy { com.reader.app.data.ArticleRepository(com.reader.app.data.ReaderDb.get(this)) }
   val progress by lazy { com.reader.app.data.ProgressWriter(com.reader.app.data.ReaderDb.get(this)) }
   val shares by lazy { com.reader.app.sync.ShareQueue(this) }
+  val pictures by lazy { com.reader.app.sync.PictureStore.of(this, com.reader.app.data.ReaderDb.get(this), relayClient) }
+  /** The article on screen, whose reading position no other device may move. */
+  @Volatile var openArticle: String? = null
+  /** What this phone tells its connected devices, and hears from them. */
+  val link by lazy {
+    val db = com.reader.app.data.ReaderDb.get(this)
+    val own = getSharedPreferences("device", MODE_PRIVATE)
+    val device = own.getString("id", null) ?: ByteArray(8).also(java.security.SecureRandom()::nextBytes)
+      .joinToString("") { "%02x".format(it) }.also { own.edit().putString("id", it).commit() }
+    com.reader.app.sync.DeviceLink(db, com.reader.app.sync.LibrarySync(db, device, openArticle = { openArticle }), device,
+      android.os.Build.MODEL ?: "Android", packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(),
+      setOfNotNull("pictures-1", "avif".takeIf { android.os.Build.VERSION.SDK_INT >= 31 }, "state-1"))
+  }
   suspend fun deleteArticle(id: String) {
     progress.discard(id)
     articles.delete(id)
+    pictures.drop(id)
   }
   override fun onCreate() {
     super.onCreate()

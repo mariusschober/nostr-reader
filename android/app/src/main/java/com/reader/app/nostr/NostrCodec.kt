@@ -599,6 +599,25 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     limit: Int = 256,
     closeOnEose: Boolean = false,
     onEvent: ((NostrEvent) -> Unit)? = null,
+  ): List<NostrEvent> = query(url, buildJsonObject {
+    put("kinds", buildJsonArray { kinds.forEach { add(it) } })
+    put("#p", buildJsonArray { add(recipientPubkey) })
+    put("since", since)
+    if (until != null) { put("until", until); put("limit", limit.coerceIn(1, 4096)) }
+  }, collectSecs, authSeckey, closeOnEose || until != null, onEvent)
+
+  /** Stored events of one author by their `d` tags. The caller checks what it gets. */
+  fun byName(url: String, author: String, kind: Int, names: List<String>, collectSecs: Long, authSeckey: ByteArray?): List<NostrEvent> =
+    query(url, buildJsonObject {
+      put("kinds", buildJsonArray { add(kind) })
+      put("authors", buildJsonArray { add(author) })
+      put("#d", buildJsonArray { names.forEach { add(it) } })
+      put("limit", names.size)
+    }, collectSecs, authSeckey, true, null)
+
+  private fun query(
+    url: String, filter: JsonObject, collectSecs: Long, authSeckey: ByteArray?, endsWithStored: Boolean,
+    onEvent: ((NostrEvent) -> Unit)?,
   ): List<NostrEvent> {
     val out = Collections.synchronizedList(mutableListOf<NostrEvent>())
     val failure = AtomicReference<String?>(null)
@@ -612,12 +631,6 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     val authPending = AtomicBoolean(false)
     val authenticated = AtomicBoolean(false)
     var authChallenge: String? = null
-    val filter = buildJsonObject {
-      put("kinds", buildJsonArray { kinds.forEach { add(it) } })
-      put("#p", buildJsonArray { add(recipientPubkey) })
-      put("since", since)
-      if (until != null) { put("until", until); put("limit", limit.coerceIn(1, 4096)) }
-    }
     val ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
       private fun request(webSocket: WebSocket) {
         webSocket.send("[\"REQ\",\"$subId\",${filter}]")
@@ -648,7 +661,7 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
           } else if (arr.size >= 2 && arr[0].jsonPrimitive.content == "EOSE") {
             if (arr[1].jsonPrimitive.content == subId) {
               eose.set(true)
-              if (closeOnEose || until != null) latch.countDown()
+              if (endsWithStored) latch.countDown()
             }
           } else if (
             arr.size >= 2 && arr[0].jsonPrimitive.content == "AUTH" && authSeckey != null
@@ -694,7 +707,7 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
         latch.countDown()
       }
       override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-        if (!((closeOnEose || until != null) && eose.get())) {
+        if (!(endsWithStored && eose.get())) {
           failure.compareAndSet(null, "subscription connection closed")
         }
         latch.countDown()

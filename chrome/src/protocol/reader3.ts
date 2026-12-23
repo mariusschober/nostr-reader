@@ -101,7 +101,7 @@ export function validatePictures(value: unknown, connectionRelays: readonly stri
   return message as unknown as PicturesMessage;
 }
 
-const PLACES = ["inbox", "priority", "later", "archived"];
+const PLACES = ["inbox", "priority", "later", "archived", "deleted"];
 
 function validValue(kind: string, id: string, value: unknown): boolean {
   const document = matches(id, HEX_32);

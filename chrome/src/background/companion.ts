@@ -114,7 +114,7 @@ export interface KnownArticle { documentId: string; place?: string; share?: numb
 /** What the phone said about an article: the one with this text, or the last one saved from this page. */
 export async function knownArticle(documentId: string | undefined, address: string | undefined): Promise<KnownArticle | undefined> {
   const page = address ? pageAddress(address) : undefined;
-  return run("library", "readonly", (tx, done) => {
+  const found = await run<KnownArticle | undefined>("library", "readonly", (tx, done) => {
     const store = tx.objectStore("library");
     const describe = (id: string) => {
       const found: KnownArticle = { documentId: id };
@@ -139,6 +139,8 @@ export async function knownArticle(documentId: string | undefined, address: stri
     const exact = store.getKey(`article/${documentId}`);
     exact.onsuccess = () => { if (exact.result === undefined) byPage(); else describe(documentId); };
   });
+  // Deleted on the phone: as if it had never been there.
+  return found?.place === "deleted" ? undefined : found;
 }
 
 const PLACES: Record<string, string> = { inbox: "Inbox", priority: "Priority", later: "Later", archived: "Archive" };

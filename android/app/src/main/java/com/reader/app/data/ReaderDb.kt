@@ -767,7 +767,7 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
   }
 }
 
-/** Version 13 -> 14: shares wait in a table of their own until the reader decides; the unread search copy goes. */
+/** Version 13 -> 14: tables for connected devices and pictures; shares wait in a table of their own until the reader decides; the unread search copy goes. */
 val MIGRATION_13_14 = object : Migration(13, 14) {
   override fun migrate(db: SupportSQLiteDatabase) {
     // Phones whose SQLite has no FTS5 never had the table, and cannot drop it either.
@@ -780,6 +780,7 @@ val MIGRATION_13_14 = object : Migration(13, 14) {
         accepted INTEGER NOT NULL, receivedAt INTEGER NOT NULL
       )""".trimIndent(),
     )
+    createDeviceLinkTables(db)
   }
 }
 
@@ -802,6 +803,11 @@ val MIGRATION_13_14 = object : Migration(13, 14) {
     DocumentLabelEntity::class,
     ReadingDayEntity::class,
     com.reader.app.sync.PendingShareEntity::class,
+    PeerEntity::class,
+    OutgoingEntity::class,
+    PicturePackEntity::class,
+    PictureEntity::class,
+    SyncStateEntity::class,
   ],
   version = 14,
   exportSchema = true,
@@ -823,6 +829,8 @@ abstract class ReaderDb : RoomDatabase() {
   abstract fun labels(): LabelDao
   abstract fun readingStats(): ReadingStatsDao
   abstract fun pendingShares(): com.reader.app.sync.PendingShareDao
+  abstract fun links(): DeviceLinkDao
+  abstract fun pictures(): PictureDao
 
   /** The article and its content parts, together or not at all. */
   suspend fun insertDocument(doc: DocumentEntity): Long = withTransaction { documents().insert(doc) }

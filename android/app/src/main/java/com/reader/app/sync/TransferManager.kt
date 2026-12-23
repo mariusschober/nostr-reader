@@ -12,6 +12,7 @@ import com.reader.app.data.ProcessedEventEntity
 import com.reader.app.data.ReaderDb
 import com.reader.app.nostr.NostrCodec
 import com.reader.app.nostr.NostrEvent
+import com.reader.app.nostr.Reader3
 import com.reader.app.nostr.Secp256k1
 import com.reader.app.nostr.StrictJson
 import kotlinx.serialization.json.*
@@ -46,6 +47,7 @@ internal fun plausiblePublishedMillis(seconds: Long?, nowMillis: Long): Long? =
 class TransferManager(
   private val db: ReaderDb,
   private val limits: StagingLimits = StagingLimits(),
+  private val link: DeviceLink? = null,
 ) {
   data class Intake(
     val transferId: String,
@@ -85,6 +87,8 @@ class TransferManager(
     channelId: String,
     trustedSender: String,
     receiverSeckey: ByteArray,
+    /** Called after a message of the device at the other end that is not part of an article. */
+    onDeviceMessage: () -> Unit = {},
     activeGeneration: suspend () -> Unit = {},
   ): Intake? {
     require(channelId.isNotBlank()) { "invalid channel" }
@@ -94,14 +98,31 @@ class TransferManager(
     if (processed?.channelId == channelId && NostrCodec.eventId(wrap.pubkey, wrap.createdAt,
         wrap.kind, wrap.tags, wrap.content) == wrap.id) return null
     val envelope = try {
-      NostrCodec.unwrapAndVerifyEnvelope(wrap, receiverSeckey, trustedSender)
+      NostrCodec.unwrapAndVerifyEnvelope(wrap, receiverSeckey, trustedSender,
+        if (link == null) setOf(ReaderCore.READER_PROTOCOL) else setOf(ReaderCore.READER_PROTOCOL, Reader3.PROTOCOL))
     } catch (_: Exception) {
       return null
     }
     val payload = StrictJson.parseObject(envelope.payloadJson)
+    val receiverPubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(receiverSeckey))
+    if (link != null && payload["protocol"]?.jsonPrimitive?.content == Reader3.PROTOCOL) {
+      try {
+        db.withTransaction {
+          activeGeneration()
+          if (db.processedEvents().byId(wrap.id) != null) return@withTransaction
+          link.receive(channelId, payload)
+          db.processedEvents().insert(ProcessedEventEntity(wrap.id, channelId, "device", System.currentTimeMillis(), ledgerExpiry(wrap, System.currentTimeMillis() / 1000)))
+          activeGeneration()
+        }
+      } catch (error: IllegalArgumentException) {
+        refuse(wrap, channelId, trustedSender, payload, receiverPubkey, broken = false, activeGeneration)
+        throw error
+      }
+      onDeviceMessage()
+      return null
+    }
     val type = payload["type"]?.jsonPrimitive?.content
     if (type != "manifest" && type != "chunk") return null
-    val receiverPubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(receiverSeckey))
     return try {
       ingestAuthenticated(wrap, channelId, trustedSender, payload, envelope.senderPubkey, receiverPubkey, activeGeneration)
     } catch (error: ClockRefusalException) { throw error }
@@ -232,6 +253,10 @@ class TransferManager(
         "manifest" -> handleManifest(payload, senderPubkey, receiverPubkey)
         "chunk" -> handleChunk(payload)
         else -> return@withTransaction null
+      }
+      if (link != null && historical == null && intake != null && intake.status != "rejected") {
+        if (db.links().peer(channelId)?.app != true) link.library.sentAgain(intake.documentId)
+        link.library.applyWaiting()
       }
       // A null intake means the authenticated fragment was durably staged but
       // did not complete a transfer. Record it too: otherwise the same retained

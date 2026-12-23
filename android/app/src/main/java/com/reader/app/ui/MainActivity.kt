@@ -129,6 +129,15 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
+    // Closing the app is the moment the other devices hear what was read.
+    lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+      override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+        if (isChangingConfigurations) return
+        (application as com.reader.app.ReaderApp).persistenceScope.launch(Dispatchers.IO) {
+          if (runCatching { db.links().peers().any { it.can("state-1") } }.getOrDefault(false)) com.reader.app.sync.TellDevicesWorker.schedule(applicationContext)
+        }
+      }
+    })
     if (savedInstanceState == null) handleIncomingIntent(intent)
     getSharedPreferences("launch", MODE_PRIVATE).getInt("surface", 0).takeIf { it != 0 }?.let { color ->
       window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(color))

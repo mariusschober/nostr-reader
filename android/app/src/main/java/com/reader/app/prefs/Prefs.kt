@@ -23,6 +23,8 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK, EINK }
  */
 enum class DisplayMode { STANDARD, MONOCHROME }
 enum class LineSpacing { COMPACT, COMFORT, AIRY }
+/** When pictures are fetched: a free connection, any connection, not at all. */
+enum class PictureLoading { WIFI, ALWAYS, NEVER }
 enum class LibrarySort { NEWEST, OLDEST, QUICKEST, LONGEST, TITLE }
 enum class AgeFilter { ANY, TODAY, WEEK, MONTH, OLDER }
 
@@ -54,6 +56,7 @@ data class ReaderSettings(
   val highlightCoachSeen: Boolean = false,
   /** Volume keys and screen edges turn pages. Null follows the display: on for e-ink. */
   val pageTurning: Boolean? = null,
+  val pictures: PictureLoading = PictureLoading.WIFI,
 ) {
   fun turnsPages(): Boolean = pageTurning ?: (display == DisplayMode.MONOCHROME)
   fun lineHeightMultiplier(): Float = when (lineSpacing) {
@@ -82,6 +85,7 @@ class Prefs(private val ctx: Context) {
     val SEARCH_TITLES = booleanPreferencesKey("searchTitlesOnly")
     val BOLD = booleanPreferencesKey("boldText")
     val ARCHIVE_COACH = booleanPreferencesKey("archiveCoachShown")
+    val PICTURES = stringPreferencesKey("pictures")
     val PAGE_TURNING = booleanPreferencesKey("pageTurning")
     val HIGHLIGHT_COACH = booleanPreferencesKey("highlightCoachSeen")
     /** Label-id to palette key; a dedicated map so whole-settings saves cannot drop it. */
@@ -135,6 +139,7 @@ class Prefs(private val ctx: Context) {
         set(K.SORT, s.sort.name)
         set(K.AGE, s.age.name)
         set(K.BOLD, s.bold)
+        set(K.PICTURES, s.pictures.name)
         s.pageTurning?.let { set(K.PAGE_TURNING, it) }
         set(K.LABELS, s.labelIds)
         set(K.UNLABELED, s.unlabeled)
@@ -254,6 +259,7 @@ internal fun decodeSettings(d: Preferences): ReaderSettings {
     age = runCatching { AgeFilter.valueOf(d[Prefs.K.AGE] ?: "ANY") }.getOrDefault(AgeFilter.ANY),
     bold = d[Prefs.K.BOLD] == true,
     pageTurning = d[Prefs.K.PAGE_TURNING],
+    pictures = runCatching { PictureLoading.valueOf(d[Prefs.K.PICTURES] ?: "WIFI") }.getOrDefault(PictureLoading.WIFI),
     labelIds = d[Prefs.K.LABELS].orEmpty(),
     unlabeled = d[Prefs.K.UNLABELED] == true,
     searchCurrentShelf = d[Prefs.K.SEARCH_CURRENT] == true,

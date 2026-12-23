@@ -227,6 +227,13 @@
    "by": "0123456789abcdef"
   },
   {
+   "kind": "place",
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "value": "deleted",
+   "at": 1766450000000,
+   "by": "0123456789abcdef"
+  },
+  {
    "kind": "progress",
    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
    "value": {
