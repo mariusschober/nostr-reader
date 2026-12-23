@@ -15,7 +15,7 @@ async function boot() {
   listeners = {};
   const event = (name: string) => ({ addListener: (callback: Function) => { listeners[name] = callback; } });
   vi.stubGlobal("chrome", {
-    runtime: { id: sender.id, getURL: (path: string) => `chrome-extension://${sender.id}/${path}`,
+    runtime: { id: sender.id, getManifest: () => ({ version: "0.9.1" }), getURL: (path: string) => `chrome-extension://${sender.id}/${path}`,
       onMessage: event("message"), onInstalled: event("install"), onStartup: event("startup") },
     storage: { local: {
       get: async (keys: string | string[]) => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).map(key => [key, structuredClone(storage[key])])),
@@ -27,7 +27,7 @@ async function boot() {
       clear: async (name: string) => alarms.delete(name), onAlarm: event("alarm") },
     action: { onClicked: event("action"), setBadgeText: vi.fn(async () => {}), setTitle: vi.fn(async () => {}) },
     tabs: { sendMessage: vi.fn(async () => ({ ok: true })) },
-    permissions: { contains: vi.fn(async () => false), onAdded: event("permission-added"), onRemoved: event("permission-removed") },
+    permissions: { getAll: vi.fn(async () => ({ origins: [] })), onAdded: event("permission-added"), onRemoved: event("permission-removed") },
     scripting: { getRegisteredContentScripts: vi.fn(async () => []), registerContentScripts: vi.fn(async () => {}), updateContentScripts: vi.fn(async () => {}), unregisterContentScripts: vi.fn(async () => {}), executeScript: vi.fn(async () => [{ frameId: 0, documentId: "document-1" }]) },
     commands: { onCommand: event("command") },
     contextMenus: { onClicked: event("menu"), create: vi.fn() },
@@ -366,6 +366,7 @@ describe("production publication and ACK interleavings", () => {
   let published: number;
   let release: () => void;
   let incoming: any[];
+  let sent: { relay: string; event: any }[];
   let networkFailure: boolean;
   let phoneKey: Uint8Array;
   let realTransport: typeof import("../src/nostr/transport.js");
@@ -374,16 +375,16 @@ describe("production publication and ACK interleavings", () => {
   const trusted = { ...sender, url: `chrome-extension://${sender.id}/src/ui/options.html` };
 
   beforeEach(async () => {
-    incoming = []; published = 0; networkFailure = false;
+    incoming = []; sent = []; published = 0; networkFailure = false;
     const gate = new Promise<void>(resolve => { release = resolve; });
     realTransport = await vi.importActual("../src/nostr/transport.js");
     vi.doMock("../src/nostr/transport.js", () => ({
       ...realTransport,
       queryRelayWithAuth: async () => { if (networkFailure) throw new Error("Synthetic disconnected relay"); return incoming; },
-      publishPerRelay: async (_pool: any, relays: string[]) => {
-        published++;
+      publishPerRelay: async (_pool: any, relays: string[], event: any) => {
+        published++; sent.push({ relay: relays[0]!, event });
         await gate;
-        return relays.map(url => ({ url, state: "OK_TRUE" }));
+        return relays.map(url => ({ url, ok: true, state: "OK_TRUE" }));
       },
     }));
     const { getPublicKey } = await import("nostr-tools/pure");
@@ -493,6 +494,62 @@ describe("production publication and ACK interleavings", () => {
     expect(await records("captureIds")).toHaveLength(1);
   });
 
+  async function fromPhone(payload: object) {
+    return (await realTransport.sealAndWrap({ senderSeckey: phoneKey, recipientPubkey: devicePubkey, expireSecs: 3600, payload: { protocol: "reader/3", ...payload } })).wrap;
+  }
+
+  it("says what the phone knows about a page that is saved again", async () => {
+    release();
+    await boot();
+    const at = Date.now();
+    const entry = (kind: string, value: unknown) => ({ kind, id: "d".repeat(64), value, at, by: "0123456789abcdef" });
+    incoming = [
+      await fromPhone({ type: "hello", device: "0123456789abcdef", name: "Phone", kind: "android", version: "0.9.1", can: ["state-1"], at }),
+      await fromPhone({ type: "state", entries: [entry("article", { title: "Clock", url: "http://example.org/fixture?utm_source=x#top" }), entry("place", "later"),
+        entry("progress", { share: 604, block: "b3", offset: 9 }), entry("marks", 2)] }),
+      await fromPhone({ type: "state", entries: [{ ...entry("place", "inbox"), at: at - 5 }] }),
+    ];
+    await message({ kind: "reader-check-acks" }, trusted);
+    expect(alarms.has("reader-ack-check")).toBe(true); // keeps listening although nothing waits
+    const again = { title: "Clock", markdown: "Changed since\n", sourceUrl: "https://example.org/fixture" };
+    expect(await message({ kind: "reader-capture", doc: again, captureId })).toMatchObject({ ok: true, known: "Already in Reader: in Later, 60 % read, 2 highlights" });
+    expect(await message({ kind: "reader-capture", doc: { ...again, sourceUrl: "https://example.org/other" }, captureId: "b".repeat(32) })).not.toHaveProperty("known");
+    await message({ kind: "reader-disconnect" }, trusted);
+    expect(await message({ kind: "reader-capture", doc: again, captureId: "c".repeat(32) })).not.toHaveProperty("known");
+  });
+
+  it("sends pictures after the article, and only to a phone that said it can show them", async () => {
+    release();
+    await boot();
+    const { changePictureJob, pictureJobs } = await import("../src/background/companion.js");
+    const { packPictures, validatePictures } = await import("../src/protocol/reader3.js");
+    const workshop: any[] = [];
+    Object.assign(chrome.runtime, { getContexts: async () => [], sendMessage: async (request: any) => { workshop.push(request); } });
+    Object.assign(chrome, { offscreen: { createDocument: async () => {}, closeDocument: async () => {} } });
+    const text = "A picture\n\n![clock](https://example.org/clock.jpg)\n";
+    await message({ kind: "reader-capture", doc: { title: "Clock", markdown: text }, captureId });
+    await vi.waitFor(() => expect(workshop).toMatchObject([{ kind: "reader-prepare-pictures", addresses: ["https://example.org/clock.jpg"], tabId: 1, avif: false }]));
+    await changePictureJob(workshop[0].documentId, { state: "ready",
+      ...await packPictures([{ src: "1".repeat(32), mime: "image/webp", width: 10, height: 10, data: new Uint8Array(50_000).fill(7) }]) });
+    const workshopPage = { ...sender, url: `chrome-extension://${sender.id}/src/offscreen/pictures.html` };
+    const slices = () => sent.filter(({ event }) => event.kind === 30078);
+    await message({ kind: "reader-pictures-ready" }, workshopPage);
+    await vi.waitFor(async () => expect((await pictureJobs())[0]!.nextAttemptAt).toBeGreaterThan(Date.now() / 1000 + 60));
+    expect(slices()).toHaveLength(0);
+    incoming = [await fromPhone({ type: "hello", device: "0123456789abcdef", name: "Phone", kind: "android", version: "0.9.1", can: ["pictures-1"], at: Date.now() })];
+    await changePictureJob(workshop[0].documentId, { nextAttemptAt: 0 });
+    await message({ kind: "reader-check-acks" }, trusted);
+    await vi.waitFor(async () => expect(await pictureJobs()).toHaveLength(0));
+    expect(slices()).toHaveLength(4); // two slices on two relays
+    expect(new Set(slices().map(({ event }) => event.id)).size).toBe(2);
+    let told: any;
+    for (const { event } of sent) if (event.kind === 1059) {
+      const { payload } = await realTransport.unwrapAndVerifyEnvelope({ wrap: event, recipientSeckey: phoneKey, expectedSenderPubkey: devicePubkey, expectedProtocols: ["reader/2", "reader/3"] });
+      if (payload["type"] === "pictures") told = payload;
+    }
+    expect(validatePictures(told, storage.relays, Date.now() / 1000 | 0)).toMatchObject({ documentId: workshop[0].documentId, slices: 2, relays: [...new Set(slices().map(({ relay }) => relay))] });
+  });
+
   it("an article that waits for two days is uploaded once, and its manifest once a day", async () => {
     release();
     const worker = await boot();
@@ -502,7 +559,7 @@ describe("production publication and ACK interleavings", () => {
       await worker.queueCapture(doc, captureId);
       await vi.waitFor(async () => expect((await records("items"))[0].status).toBe("awaiting_device"));
       const relays = storage.relays.length;
-      expect(published).toBe(relays * 2); // manifest and one piece
+      await vi.waitFor(() => expect(published).toBe(relays * 3)); // manifest, one piece, and hello
       let checks = 0;
       for (let guard = 0; guard < 2000; guard++) {
         const next = [...alarms.values()].sort((a, b) => a.scheduledTime - b.scheduledTime)[0];
@@ -512,7 +569,7 @@ describe("production publication and ACK interleavings", () => {
         if (next.name === "reader-ack-check") checks++;
         await listeners.alarm({ name: next.name });
       }
-      expect(published).toBe(relays * 3);
+      expect(published).toBe(relays * 4);
       expect(checks).toBeLessThan(200); // every 15 minutes after the first few, not every 30 seconds
     } finally { vi.useRealTimers(); }
   });

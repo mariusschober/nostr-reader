@@ -67,6 +67,10 @@ import {
   pruneCaptureIds, replaceTransfer, retainedCaptures, settleTransfer, type CaptureIdStatus, type OutboxItem,
 } from "./outbox.js";
 
+import { READER_3, validateHello, validateState, type Hello, type PicturesMessage } from "../protocol/reader3.js";
+import { applyState, describeKnown, forgetLibrary, knownArticle } from "./companion.js";
+import { closeWorkshopWhenIdle, picturesDueAt, preparePictures, sendDuePictures } from "./pictures.js";
+
 interface PairingSession {
   request: PairingRequestV2;
   pairingSeckey?: string;
@@ -98,6 +102,14 @@ let ackPolling: Promise<void> | null = null;
 let transportEpoch = 0;
 const durableAlarms = new DurableAlarms(chrome.alarms);
 let retryRecovery: Promise<void> | null = null;
+
+const PICTURES_ALARM = "reader-pictures";
+const DEVICE_ID_KEY = "readerDeviceId";
+const PEER_KEY = "readerPeer";
+const HELLO_SENT_KEY = "readerHelloSent";
+const DAY_MILLIS = 86_400_000;
+/** The phone's reading state is a hint, not a delivery: once an hour is often enough. */
+const STATE_CHECK_MILLIS = 60 * 60_000;
 
 const ACK_CHECKS_KEY = "readerAckChecks";
 const SEEN_RECEIPTS_KEY = "readerSeenReceipts";
@@ -131,12 +143,16 @@ async function restoreWorkAlarms(): Promise<void> {
     if (!paired) return undefined;
     const now = Date.now();
     const items = await waitingFor(paired.channelPubkey);
-    if (!items.length) return undefined;
     const stored = await chrome.storage.local.get(["readerLastReceive", ACK_CHECKS_KEY]);
     const last = stored["readerLastReceive"]?.checkedAt;
+    if (!items.length) {
+      if (!(await peerHello(paired.channelPubkey))?.can.includes("state-1")) return undefined;
+      return (typeof last === "number" ? Math.min(now, last) : now) + STATE_CHECK_MILLIS;
+    }
     const checkedAt = typeof last === "number" && Number.isFinite(last) ? last : Math.min(...items.map(item => item.createdAt * 1000));
     return Math.min(now, checkedAt) + ackWaitMillis(stored[ACK_CHECKS_KEY]);
   });
+  await durableAlarms.reconcile(PICTURES_ALARM, picturesDueAt);
   await durableAlarms.reconcile(PAIRING_ALARM, async () => {
     const sessions = (await loadPairingSessions()).filter(session => isActivePairingState(session.state));
     if (!sessions.length) return undefined;
@@ -247,6 +263,7 @@ void lockDownKeyStorage().catch(() => undefined);
 
 interface DeliveryReceipt {
   transferId: string;
+  documentId?: string;
   title?: string;
   deliveredAt: number;
 }
@@ -259,8 +276,8 @@ function normalizeReceipts(raw: unknown, nowSecs: number): DeliveryReceipt[] {
     typeof (item as DeliveryReceipt).transferId === "string" &&
     Number.isSafeInteger((item as DeliveryReceipt).deliveredAt) &&
     (item as DeliveryReceipt).deliveredAt >= cutoff
-  )).slice(-1000).map(({ transferId, deliveredAt, title }) => ({
-    transferId, deliveredAt, ...(typeof title === "string" ? { title: title.slice(0, 500) } : {}),
+  )).slice(-1000).map(({ transferId, documentId, deliveredAt, title }) => ({
+    transferId, deliveredAt, ...(typeof documentId === "string" ? { documentId } : {}), ...(typeof title === "string" ? { title: title.slice(0, 500) } : {}),
   }));
 }
 
@@ -283,7 +300,7 @@ async function recordDelivered(transferId: string, deliveredAt: number): Promise
   await receiptOperations.run(async () => {
     const receipts = (await loadDeliveryReceipts(deliveredAt)).filter((item) => item.transferId !== transferId);
     const deliveredItem = await outboxGet(transferId);
-    receipts.push({ transferId, deliveredAt, title: deliveredItem?.title.slice(0, 500) });
+    receipts.push({ transferId, documentId: deliveredItem?.documentId, deliveredAt, title: deliveredItem?.title.slice(0, 500) });
     await chrome.storage.local.set({ [DELIVERY_RECEIPTS_KEY]: receipts.slice(-1000) });
   });
 
@@ -315,6 +332,71 @@ async function existingCapture(captureId: string): Promise<CaptureResult | undef
   }
   if (status === "retained") return { transferId, queued: false, settled: "discarded" };
   throw new Error("Capture history is incomplete. Check Recent sends before saving again.");
+}
+
+// ---- The other device: what it understands, and what it says about the library ----
+async function peerHello(channelPubkey: string): Promise<Hello | undefined> {
+  const peer = (await chrome.storage.local.get(PEER_KEY))[PEER_KEY];
+  return peer?.channelPubkey === channelPubkey ? peer.hello : undefined;
+}
+
+async function deviceId(): Promise<string> {
+  return identityOperations.run(async () => {
+    const stored = (await chrome.storage.local.get(DEVICE_ID_KEY))[DEVICE_ID_KEY];
+    if (typeof stored === "string" && /^[0-9a-f]{16}$/.test(stored)) return stored;
+    const created = randomHex(8);
+    await chrome.storage.local.set({ [DEVICE_ID_KEY]: created });
+    return created;
+  });
+}
+
+/** Once a day at most, and at once after an update or a new connection. */
+async function sayHello(): Promise<void> {
+  const paired = await loadPairedChannelState();
+  if (!paired) return;
+  const version = chrome.runtime.getManifest().version;
+  const now = Date.now();
+  const sent = (await chrome.storage.local.get(HELLO_SENT_KEY))[HELLO_SENT_KEY];
+  if (sent?.channelPubkey === paired.channelPubkey && sent.version === version && now - sent.at < DAY_MILLIS) return;
+  // Reserved before the network, so that two captures in a row say it once.
+  await chrome.storage.local.set({ [HELLO_SENT_KEY]: { channelPubkey: paired.channelPubkey, version, at: now } });
+  const { seckey } = await getDeviceKey();
+  const hello: Hello = { protocol: READER_3, type: "hello", device: await deviceId(), name: "Chrome", kind: "chrome", version, can: ["state-1"], at: now };
+  const accepted = await publishFreshPayload(paired.relays, seckey, paired.channelPubkey, hello, 7 * 86400);
+  if (accepted.length < RELAY_WRITE_QUORUM) await chrome.storage.local.remove(HELLO_SENT_KEY);
+}
+
+async function hearDevice(payload: Record<string, unknown>, channelPubkey: string): Promise<void> {
+  if (payload["type"] === "hello") {
+    const hello = validateHello(payload, Date.now());
+    const known = await peerHello(channelPubkey);
+    if (!known || known.at < hello.at) await chrome.storage.local.set({ [PEER_KEY]: { channelPubkey, hello } });
+    void sayHello().catch(() => undefined);
+    void deliverPictures().catch(() => undefined);
+  } else if (payload["type"] === "state") await applyState(validateState(payload, Date.now()));
+}
+
+async function deliverPictures(): Promise<void> {
+  try {
+    await sendDuePictures(async () => {
+      const paired = await loadPairedChannelState();
+      if (!paired || !(await peerHello(paired.channelPubkey))?.can.includes("pictures-1")) return undefined;
+      const { seckey } = await getDeviceKey();
+      return {
+        relays: paired.relays, seckey,
+        announce: async (message: PicturesMessage) => (await publishFreshPayload(paired.relays, seckey, paired.channelPubkey, message,
+          Math.max(1, message.expiresAt - Math.floor(Date.now() / 1000)))).length >= RELAY_WRITE_QUORUM,
+      };
+    });
+  } finally { await restoreWorkAlarms(); }
+}
+
+async function startPictures(documentId: string, markdown: string, tabId: number | undefined): Promise<void> {
+  const paired = await loadPairedChannelState();
+  const peer = paired && await peerHello(paired.channelPubkey);
+  // A phone that has said hello without pictures would never show them. An unknown one may yet.
+  if (!paired || (peer && !peer.can.includes("pictures-1"))) return;
+  await preparePictures(documentId, markdown, tabId, peer?.can.includes("avif") ?? false);
 }
 
 // ---- Send pipeline ----
@@ -409,6 +491,8 @@ async function queueCaptureInternal(raw: RawCapture, captureId: string, feedback
   if (!channelPubkey) return { transferId, queued: true }; // unpaired: stays queued
   await hurryAckChecks().catch(() => undefined);
   void publishTransfer(item.transferId, seckey, channelPubkey).catch(() => { /* alarm retries */ });
+  void sayHello().catch(() => undefined);
+  void startPictures(docId, canonical, feedbackRoute?.tabId).catch(() => undefined);
   return { transferId, queued: false };
 }
 
@@ -611,9 +695,10 @@ async function pollForAcksInternal(): Promise<void> {
         wrap: event,
         recipientSeckey: seckey,
         expectedSenderPubkey: channelPubkey,
-        expectedProtocols: [READER_PROTOCOL],
+        expectedProtocols: [READER_PROTOCOL, READER_3],
         nowSecs: now,
       });
+      if (envelope.payload["protocol"] === READER_3) { await hearDevice(envelope.payload, channelPubkey); seen.add(event.id); continue; }
       if (envelope.payload["type"] !== "ack") { seen.add(event.id); continue; }
       const transferId = String(envelope.payload["transferId"] ?? "");
       storageOperation = true;
@@ -967,6 +1052,7 @@ async function recoverPairingSessionsInternal(): Promise<void> {
       channelRelaySetDigest: winner.request.relaySetDigest,
       protocolVersion: 2,
     });
+    void sayHello().catch(() => undefined);
     await rebindWaiting().catch(() => undefined);
     const items = await outboxAll().catch(() => []);
     const { seckey } = await getDeviceKey();
@@ -1080,7 +1166,7 @@ async function cancelPairing(sessionId: string): Promise<boolean> {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     const trustedPage = _sender.id === chrome.runtime.id &&
-      ["src/ui/options.html", "src/ui/pairing.html"].some(path => _sender.url === chrome.runtime.getURL(path));
+      ["src/ui/options.html", "src/ui/pairing.html", "src/offscreen/pictures.html"].some(path => _sender.url === chrome.runtime.getURL(path));
     const captureRequest = msg?.kind === "reader-capture" || msg?.kind === "reader-delivery-receipt";
     if (!trustedPage && (!captureRequest || _sender.id !== chrome.runtime.id || !_sender.tab)) throw new Error("Untrusted extension request");
     if (msg?.kind === "reader-capture") {
@@ -1088,8 +1174,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const route = _sender.tab?.id === undefined ? undefined : {
         captureId, tabId: _sender.tab.id, frameId: _sender.frameId ?? 0, documentId: _sender.documentId,
       };
+      // Asked before it is sent, or the answer would be about this very capture.
+      const known = msg.doc?.sourceType === "selection" ? undefined
+        : await knownArticle(undefined, typeof msg.doc?.sourceUrl === "string" ? msg.doc.sourceUrl : undefined).catch(() => undefined);
       const r = await queueCapture(msg.doc, captureId, route);
-      sendResponse({ ok: true, ...r });
+      sendResponse({ ok: true, ...r, ...(known ? { known: describeKnown(known) } : {}) });
+    } else if (msg?.kind === "reader-page-picture") {
+      if (!Number.isSafeInteger(msg.tabId) || typeof msg.address !== "string") throw new Error("Invalid picture request");
+      sendResponse(await chrome.tabs.sendMessage(msg.tabId, { kind: "reader-read-picture", address: msg.address }, { frameId: 0 }).catch(() => ({ ok: false })));
+    } else if (msg?.kind === "reader-pictures-ready") {
+      sendResponse({ ok: true });
+      await closeWorkshopWhenIdle().catch(() => undefined);
+      await deliverPictures();
     } else if (msg?.kind === "reader-delivery-receipt") {
       if (typeof msg.transferId !== "string" || !/^[0-9a-f]{32}$/.test(msg.transferId)) throw new Error("Invalid transfer identity");
       // Opaque transfer capability reveals only its local receipt bit, never
@@ -1123,10 +1219,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         relays: pairedRelays,
         pending: delivery.queued + delivery.relayAccepted + delivery.awaitingDevice,
         delivery,
-        recent: [
+        recent: await Promise.all([
           ...items.map(item => ({ transferId: item.transferId, title: item.title, sourceUrl: item.manifest.sourceUrl, state: item.status, time: item.createdAt, error: deliveryErrorText(item.lastError) })),
-          ...receipts.map(item => ({ transferId: item.transferId, title: item.title ?? "Delivered capture", state: "delivered", time: item.deliveredAt })),
-        ].sort((a, b) => b.time - a.time).slice(0, 100),
+          ...receipts.map(item => ({ transferId: item.transferId, documentId: item.documentId, title: item.title ?? "Delivered capture", state: "delivered", time: item.deliveredAt })),
+        ].sort((a, b) => b.time - a.time).slice(0, 100).map(async ({ documentId, ...item }: { documentId?: string; state: string; time: number }) => {
+          const known = documentId ? await knownArticle(documentId, undefined).catch(() => undefined) : undefined;
+          return known ? { ...item, known: describeKnown(known) } : item;
+        })),
         defaultRelays: [...DEFAULT_RELAYS],
         customRelays,
         configuredRelays: nextRelays,
@@ -1197,8 +1296,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           "Pairing cancelled by disconnect.",
         );
         await savePairingSessions(sessions);
-        await chrome.storage.local.remove([...PAIRED_CHANNEL_STORAGE_KEYS]);
+        await chrome.storage.local.remove([...PAIRED_CHANNEL_STORAGE_KEYS, PEER_KEY, HELLO_SENT_KEY]);
       });
+      await forgetLibrary().catch(() => undefined);
       sendResponse({ ok: true });
     } else if (msg?.kind === "reader-discard-failed") {
       const failed = (await outboxAll()).filter((item) => item.status === "failed");
@@ -1294,6 +1394,7 @@ chrome.alarms.onAlarm.addListener(async (a) => {
       await pollForAcks();
     }
     if (a.name === RETRY_ALARM) await resumeDueTransfers();
+    if (a.name === PICTURES_ALARM) await deliverPictures();
   } finally {
     await restoreWorkAlarms();
   }

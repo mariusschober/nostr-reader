@@ -149,3 +149,20 @@ describe("post titles", () => {
     expect(postTitle("A long article / X")).toBe("A long article");
   });
 });
+
+describe("picture addresses", () => {
+  it("are those the page would have loaded, at a width a phone can use", async () => {
+    const { choosePictures } = await import("../src/extraction/normalize.js");
+    const chosen = (html: string) => {
+      const { document } = new JSDOM(`<body>${html}</body>`).window;
+      choosePictures(document.body);
+      return document.querySelector("img")!.getAttribute("src");
+    };
+    expect(chosen('<img src="a.jpg">')).toBe("a.jpg");
+    expect(chosen('<img src="data:image/gif;base64,R0" data-src="real.jpg">')).toBe("real.jpg");
+    expect(chosen('<img src="s.jpg" srcset="s.jpg 320w, m.jpg 1024w, l.jpg 4000w">')).toBe("m.jpg");
+    expect(chosen('<img src="s.jpg" srcset="https://c.example/w_424,c_limit/x.png 424w, https://c.example/w_848,c_limit/x.png 848w">')).toBe("https://c.example/w_848,c_limit/x.png");
+    expect(chosen('<picture><source srcset="big.webp 1200w"><img src="/img/placeholder.gif"></picture>')).toBe("big.webp");
+    expect(chosen('<img src="/spacer.gif"><noscript><img src="real.png?a=1&amp;b=2"></noscript>')).toBe("real.png?a=1&b=2");
+  });
+});

@@ -8,9 +8,9 @@ const SCRIPT_ID = "reader-provider-buttons";
 let pending = Promise.resolve();
 export function refreshSiteScripts(): Promise<void> {
   pending = pending.catch(() => {}).then(async () => {
-    const allowed = await Promise.all(PROVIDER_ORIGINS.map(async origin =>
-      await chrome.permissions.contains({ origins: [origin] }) ? origin : null));
-    const matches = allowed.filter((origin): origin is string => origin !== null);
+    // The sites that were chosen by name. Access to pictures on every server is not a wish for buttons.
+    const granted = (await chrome.permissions.getAll()).origins ?? [];
+    const matches = PROVIDER_ORIGINS.filter(origin => granted.includes(origin));
     const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] });
     if (!matches.length) {
       if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });

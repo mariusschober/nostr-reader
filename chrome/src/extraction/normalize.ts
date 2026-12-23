@@ -112,6 +112,37 @@ function absolute(value: string | null, base: string): string | null {
   try { return new URL(value, base).href; } catch { return null; }
 }
 
+const PLACEHOLDER = /^data:|(?:^|[/_.-])(?:blank|placeholder|spacer|transparent|1x1|pixel|lazy|loading)[_.-]/i;
+/** Wide enough for a phone and small enough to load quickly. */
+const PICTURE_WIDTH = 960;
+
+function fromSrcset(value: string | null | undefined): string | null {
+  let best: { address: string; width: number } | null = null;
+  // An address may itself contain commas, so only a comma after a size or a space separates entries.
+  for (const match of (value ?? "").matchAll(/\s*(\S*[^\s,])(?:\s+([\d.]+)([wx]))?\s*(?:,|$)/g)) {
+    if (PLACEHOLDER.test(match[1]!)) continue;
+    const width = match[3] === "w" ? Number(match[2]) : 480 * Number(match[2] ?? 1);
+    const better = !best || (best.width < PICTURE_WIDTH ? width > best.width : width >= PICTURE_WIDTH && width < best.width);
+    if (better) best = { address: match[1]!, width };
+  }
+  return best?.address ?? null;
+}
+
+/** Pages show a grey dot until a picture scrolls into view. Take the picture they would have loaded. */
+export function choosePictures(root: ParentNode): void {
+  for (const image of [...root.querySelectorAll("img")]) {
+    const own = image.getAttribute("src");
+    const sources = [...(image.closest("picture")?.querySelectorAll("source") ?? [])].filter(source => !source.getAttribute("media"));
+    const later = image.closest("picture") ?? image;
+    const spare = later.nextElementSibling?.tagName === "NOSCRIPT" ? /<img[^>]+\bsrc=["']([^"']+)/i.exec(later.nextElementSibling.textContent || later.nextElementSibling.innerHTML)?.[1] : undefined;
+    const chosen = [image, ...sources].map(el => fromSrcset(el.getAttribute("srcset") ?? el.getAttribute("data-srcset"))).find(Boolean)
+      ?? (own && !PLACEHOLDER.test(own) ? own : null)
+      ?? ["data-src", "data-original", "data-lazy-src", "data-url"].map(name => image.getAttribute(name)).find(Boolean)
+      ?? spare?.replace(/&amp;/g, "&");
+    if (chosen && chosen !== own) image.setAttribute("src", chosen);
+  }
+}
+
 /** Links and pictures must still work away from the page they came from. */
 export function resolveReferences(root: ParentNode, base: string): void {
   for (const link of [...root.querySelectorAll("a")]) {
@@ -126,6 +157,7 @@ export function resolveReferences(root: ParentNode, base: string): void {
     if (!resolved || !/^(?:https?|mailto):/i.test(resolved)) link.removeAttribute("href");
     else link.setAttribute("href", resolved);
   }
+  choosePictures(root);
   for (const image of [...root.querySelectorAll("img")]) {
     const resolved = absolute(image.getAttribute("src"), base);
     if (resolved) image.setAttribute("src", resolved);

@@ -6,7 +6,7 @@ import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
 import { escapePlainText, escapeText } from "../protocol/core.js";
 import { focusOnArticle, readPageShape, stripFurniture, type PageShape } from "./furniture.js";
-import { dropInvisible, normalizeStructure } from "./normalize.js";
+import { choosePictures, dropInvisible, normalizeStructure } from "./normalize.js";
 import type { SelectionSnapshot } from "./selection.js";
 
 export interface CapturedDocument {
@@ -269,6 +269,7 @@ export async function extractGeneric(doc: Document, url: string): Promise<Captur
   // and cannot resolve styles themselves.
   const clean = doc.cloneNode(true) as Document;
   markVisualBlocks(doc, clean);
+  choosePictures(clean); // while <noscript> is still there
   const shape = readPageShape(clean);
   stripFurniture(clean, shape);
   focusOnArticle(clean, shape);

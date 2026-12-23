@@ -65,7 +65,7 @@ async function sendCapture(doc: unknown, captureId: string): Promise<void> {
       ? "Saved in the recovery library in Reader settings" : "This send was discarded");
     return;
   }
-  feedback.update(captureId, response.queued ? "unpaired" : "waiting");
+  feedback.update(captureId, response.queued ? "unpaired" : "waiting", typeof response.known === "string" ? response.known : undefined);
   watchReceipt(captureId, response.transferId);
 }
 
@@ -240,6 +240,18 @@ function mountInlineButtons(root: ParentNode = document): void {
   }
 }
 
+/** For the extension's own picture workshop, which other servers may refuse. The page may read what it shows. */
+async function readPicture(address: string): Promise<{ ok: boolean; data?: string; type?: string }> {
+  if (!/^https?:/i.test(address)) return { ok: false };
+  const response = await fetch(address, { credentials: "omit", signal: AbortSignal.timeout(20_000) });
+  const blob = await response.blob();
+  if (!response.ok || !/^image\//.test(blob.type) || blob.size > 8 * 1024 * 1024) return { ok: false };
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode(...bytes.subarray(at, at + 32768));
+  return { ok: true, data: btoa(binary), type: blob.type };
+}
+
 const owner = globalThis as typeof globalThis & { readerCaptureInstalled?: boolean };
 if (!owner.readerCaptureInstalled) {
   owner.readerCaptureInstalled = true;
@@ -254,6 +266,10 @@ if (!owner.readerCaptureInstalled) {
       if ((msg.state === "waiting" || msg.state === "unpaired") && typeof msg.transferId === "string") watchReceipt(msg.captureId, msg.transferId);
       sendResponse({ ok: true });
       return false;
+    }
+    if (msg?.kind === "reader-read-picture" && typeof msg.address === "string") {
+      void readPicture(msg.address).then(sendResponse, () => sendResponse({ ok: false }));
+      return true;
     }
     if (msg?.kind === "reader-read-selection") {
       // The context menu names a frame; answer with that frame's own selection.

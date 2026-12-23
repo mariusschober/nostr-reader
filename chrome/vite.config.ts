@@ -7,6 +7,7 @@ const copyExtensionAssets = () => ({
   async closeBundle() {
     const output = resolve(import.meta.dirname, process.env.READER_DIST ?? "dist");
     await copyFile(resolve(import.meta.dirname, "manifest.json"), resolve(output, "manifest.json"));
+    await copyFile(resolve(import.meta.dirname, "node_modules/@jsquash/avif/codec/enc/avif_enc.wasm"), resolve(output, "avif_enc.wasm"));
     await cp(resolve(import.meta.dirname, "icons"), resolve(output, "icons"), { recursive: true });
   }
 });
@@ -27,7 +28,8 @@ export default defineConfig({
       input: {
         background: resolve(import.meta.dirname, "src/background/service-worker.ts"),
         options: resolve(import.meta.dirname, "src/ui/options.html"),
-        pairing: resolve(import.meta.dirname, "src/ui/pairing.html")
+        pairing: resolve(import.meta.dirname, "src/ui/pairing.html"),
+        pictures: resolve(import.meta.dirname, "src/offscreen/pictures.html")
       },
       output: { entryFileNames: "[name].js", chunkFileNames: "[name]-[hash].js" }
     },
