@@ -23,7 +23,7 @@ echo "Signed by $new"
 [ "${1:-}" = "--install" ] || exit 0
 
 [ "$("$adb" devices | grep -c 'device$')" = 1 ] || { echo "Connect exactly one phone." >&2; exit 1; }
-installed="$("$adb" shell pm path com.reader.app | tr -d '\r' | sed -n 's/^package:\(.*base\.apk\)$/\1/p')"
+installed="$("$adb" shell pm path com.reader.app | tr -d '\r' | sed -n 's/^package:\(.*base\.apk\)$/\1/p' || true)"
 [ -n "$installed" ] || { echo "The app is not on this phone, so this would not be an update. Nothing was installed." >&2; exit 1; }
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
