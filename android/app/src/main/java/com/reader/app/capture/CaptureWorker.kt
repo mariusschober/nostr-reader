@@ -74,6 +74,7 @@ class CaptureWorker(
         Log.w(TAG, "capture=${active.requestId.take(8)} stale_commit_suppressed")
       } else {
         Log.i(TAG, "capture=${active.requestId.take(8)} completed doc=${committed.take(8)}")
+        CapturedPicturesWorker.schedule(applicationContext, committed)
       }
       Result.success()
     } catch (e: kotlinx.coroutines.CancellationException) {

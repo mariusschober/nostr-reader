@@ -40,6 +40,8 @@ object HtmlMarkdown {
   private val backticks = Regex("`+")
   private const val BREAK = "\\\n"
 
+  private val candidate = Regex("""([^\s,]\S*[^\s,])\s+(\d{2,5})w""")
+
   private class Writer(root: Element) {
     /** Blocks, and everything around one: `<span><p>` is a container although a span is not a block. */
     private val containers: MutableSet<Element> = Collections.newSetFromMap(IdentityHashMap())
@@ -246,11 +248,30 @@ object HtmlMarkdown {
       return "$before[$text](${if (address.any { it in "()<> " }) "<${address.replace("<", "%3C").replace(">", "%3E")}>" else address})$after"
     }
 
-    /** Pictures are named, not loaded. Pictures that stand for a character are that character. */
+    /** Pictures that stand for a character are that character; decoration without a name is left out. */
     private fun image(node: Element): String {
       val alt = node.attr("alt").replace(spaces, " ").trim().take(300)
       if (alt.isNotEmpty() && alt.length <= 8 && alt.none { it.isLetterOrDigit() || it.isWhitespace() }) return ReaderCore.escapeInline(alt)
-      return if (alt.isEmpty()) "" else "[${ReaderCore.escapeInline(alt)}]"
+      val address = pictureAddress(node)
+      val content = node.closest("figure") != null || (node.attr("width").toIntOrNull() ?: 0) >= 200
+      return when {
+        address != null && (alt.isNotEmpty() || content) ->
+          "![${ReaderCore.escapeInline(alt)}](${if (address.any { it in "()<> " }) "<${address.replace("<", "%3C").replace(">", "%3E")}>" else address})"
+        alt.isEmpty() -> ""
+        else -> "[${ReaderCore.escapeInline(alt)}]"
+      }
+    }
+
+    /** The smallest version that still fills a phone's width, or whatever the page names. */
+    private fun pictureAddress(node: Element): String? {
+      val sets = listOf(node.attr("srcset"), node.attr("data-srcset")) +
+        (node.parent()?.takeIf { it.normalName() == "picture" }?.select("> source")?.map { it.attr("srcset") }.orEmpty())
+      val sized = sets.flatMap { set -> candidate.findAll(set).map { it.groupValues[1] to it.groupValues[2].toInt() } }.sortedBy { it.second }
+      val chosen = sized.firstOrNull { it.second >= 960 } ?: sized.lastOrNull()
+      return listOfNotNull(chosen?.first, node.attr("data-src"), node.attr("data-original"), node.attr("src")).firstNotNullOfOrNull { value ->
+        if (value.isBlank() || value.startsWith("data:", true)) null
+        else org.jsoup.internal.StringUtil.resolve(node.baseUri(), value.trim()).replace(" ", "%20").takeIf { it.startsWith("https://") && it.length <= 2000 && it.none(Char::isWhitespace) }
+      }
     }
   }
 }

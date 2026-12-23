@@ -65,6 +65,15 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
         Switch(settings.turnsPages(), { onSettingsChange(settings.copy(pageTurning = it)) },
           modifier = Modifier.semantics { contentDescription = "Turn pages with volume keys and edges" })
       }
+      Text("Pictures in articles", style = MaterialTheme.typography.labelMedium, color = c.secondary)
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        com.reader.app.prefs.PictureLoading.entries.forEach { choice -> FilterChip(settings.pictures == choice,
+          { onSettingsChange(settings.copy(pictures = choice)) }, { Text(when (choice) {
+            com.reader.app.prefs.PictureLoading.WIFI -> "Load on Wi-Fi"
+            com.reader.app.prefs.PictureLoading.ALWAYS -> "Always load"
+            com.reader.app.prefs.PictureLoading.NEVER -> "Text only"
+          }) }) }
+      }
       HorizontalDivider(color = c.divider)
       TextButton(onClick = onLabels) { Text("Labels", style = MaterialTheme.typography.titleMedium) }
       HorizontalDivider(color = c.divider)

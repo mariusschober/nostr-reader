@@ -190,6 +190,7 @@ private fun annotated(inlines: List<Inline>, colors: ReaderColors): AnnotatedStr
           pop()
         }
         is Inline.FootnoteRef -> append("[${i.label}]")
+        is Inline.Image -> append(i.text)
       }
     }
     walk(inlines)

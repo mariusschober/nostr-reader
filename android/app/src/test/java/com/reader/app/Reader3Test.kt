@@ -33,6 +33,11 @@ class Reader3Test {
 
   @Test fun pictures() = refusesEach("pictures", "badPictures") { Reader3.pictures(it, relays, now / 1000) }
 
+  @Test fun addressesInTheText() {
+    val case = vectors["pictureAddresses"]!!.jsonObject
+    assertEquals(case["addresses"]!!.jsonArray.map { it.jsonPrimitive.content }, Reader3.pictureAddresses(case["markdown"]!!.jsonPrimitive.content))
+  }
+
   @Test fun changes() {
     val good = vectors["goodEntries"]!!.jsonArray
     val bad = vectors["badEntries"]!!.jsonArray

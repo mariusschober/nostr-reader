@@ -153,11 +153,16 @@ class LibrarySync(
       if (old != null && !Reader3.isNewer(entry.at, entry.by, old.at, old.by)) continue
       dao.putState(SyncStateEntity(entry.kind, entry.id, entry.value.toString(), entry.at, entry.by, ++seq, source, false))
     }
-    applyWaiting()
+    showWaiting()
   }
 
   /** Bring the library up to date with what was said about articles that have arrived, or been closed, since. */
   suspend fun applyWaiting() = db.withTransaction {
+    collect() // an article read further here meanwhile stays where it is
+    showWaiting()
+  }
+
+  private suspend fun showWaiting() {
     for (row in dao.unapplied()) if (show(row)) dao.putState(row.copy(applied = true))
   }
 

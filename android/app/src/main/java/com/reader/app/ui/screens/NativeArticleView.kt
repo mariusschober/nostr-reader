@@ -37,6 +37,11 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   private class SelectionText(context: Context) : TextView(context) {
     var changed: ((Int, Int) -> Unit)? = null
     var scrolled: ((scrollY: Int, viewportHeight: Int) -> Unit)? = null
+    var pictures: PictureFrame? = null
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+      pictures?.width = MeasureSpec.getSize(widthSpec) - totalPaddingLeft - totalPaddingRight
+      super.onMeasure(widthSpec, heightSpec)
+    }
     override fun onSelectionChanged(start: Int, end: Int) {
       super.onSelectionChanged(start, end)
       changed?.invoke(start, end)
@@ -109,7 +114,18 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   var reducedMotion = false
   /** Black and white only: rules in tables are solid, not see-through. */
   var monochrome = false
+    set(value) { field = value; pictures?.monochrome = value }
   var onTable: (Int) -> Unit = {}
+  var onPicture: (ProjectedPicture) -> Unit = {}
+  /** The pictures the text was built with, or null for text only. */
+  var pictures: PictureFrame? = null
+    set(value) {
+      if (field === value) return
+      field?.changed = {}
+      field = value
+      body.pictures = value
+      value?.changed = { body.invalidate() }
+    }
   /** Viewport position for overlay affordances (e.g. back-to-top). */
   var onAtEnd: (Boolean) -> Unit = {}
   var onViewport: (scrollY: Int, viewportHeight: Int) -> Unit = { _, _ -> }
@@ -506,8 +522,13 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
               at >= first && at < (rows.rows.lastOrNull()?.lastOrNull()?.end ?: first)
             } == true
           } ?: -1
+          val atEdge = edgeTaps && (event.x < body.width * EDGE || event.x > body.width * (1 - EDGE))
+          val picture = projection?.pictures?.firstOrNull { at >= it.start && at < it.end }?.takeIf { shown ->
+            !pen && !atEdge && pictures?.pictures?.get(com.reader.app.nostr.Reader3.pictureKey(shown.url))?.file?.exists() == true
+          }
           when {
             hits.isNotEmpty() -> onMark(hits.map { it.id })
+            picture != null -> onPicture(picture)
             link != null -> activateLink(link)
             !pen && table >= 0 -> onTable(table)
             // A stationary background tap toggles focus in either mode. A tap
@@ -572,6 +593,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val saved = if (!changed) currentCursor() else initial
     documentId = id
     projection = value
+    pictures?.let { it.spacing = settings.lineHeightMultiplier(); it.monochrome = monochrome }
     body.textSize = settings.fontSizeSp
     body.setLineSpacing(0f, settings.lineHeightMultiplier())
     val font = when (settings.font) {
@@ -1182,7 +1204,6 @@ private class ArticleLink(private val target: String, private val underline: Boo
   }
 }
 
-/** Build on Dispatchers.Default before assigning to the native surface. */
 /** Layout position of the new first line. [top] and the result count from the first line of the text. */
 internal fun pageTurnTarget(layout: Layout, top: Int, height: Int, forward: Boolean): Int {
   if (forward) {
@@ -1203,7 +1224,8 @@ internal fun pageTurnTarget(layout: Layout, top: Int, height: Int, forward: Bool
   return if (previous < top) previous else top - height * 9 / 10
 }
 
-fun nativeArticleText(value: RenderedProjection, density: Float = 1f): SpannableString {
+/** Build on Dispatchers.Default before assigning to the native surface. */
+fun nativeArticleText(value: RenderedProjection, density: Float = 1f, pictures: PictureFrame? = null): SpannableString {
   val out = SpannableString(value.text)
   fun span(style: Any, start: Int, end: Int) {
     if (end > start) out.setSpan(style, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1228,6 +1250,10 @@ fun nativeArticleText(value: RenderedProjection, density: Float = 1f): Spannable
     }
     if (it.kind == TextKind.CODE || it.kind == TextKind.TABLE) span(TypefaceSpan("monospace"), it.start, it.end)
     if (it.depth > 0) span(LeadingMarginSpan.Standard((it.depth * 16 * density).toInt()), it.start, it.end)
+  }
+  if (pictures != null) value.pictures.forEach {
+    val picture = pictures.pictures[com.reader.app.nostr.Reader3.pictureKey(it.url)] ?: return@forEach
+    span(PictureSpan(picture, value.text.substring(it.start, it.end), pictures, (it.depth * 16 * density).toInt()), it.start, it.end)
   }
   return out
 }

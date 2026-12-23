@@ -62,7 +62,6 @@ class DeviceLink(
       dao.putPeer(peer)
     }
     if (!peer.can("state-1")) return@withTransaction
-    library.collect()
     library.applyWaiting()
     val since = if (peer.sentSeq == 0L) now - RECENT else 0
     val wanted = if (peer.app) APP_KINDS else BROWSER_KINDS

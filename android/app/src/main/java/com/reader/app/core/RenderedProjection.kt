@@ -10,6 +10,8 @@ enum class TextKind { PARAGRAPH, HEADING, CODE, TABLE, FOOTNOTE, DIVIDER }
 enum class TextStyle { BOLD, ITALIC, STRIKE, CODE, LINK, FOOTNOTE_REF }
 data class TableCell(val start: Int, val end: Int)
 data class ProjectedTable(val rows: List<List<TableCell>>)
+/** Where the text of a picture stands, and the address the picture had. */
+data class ProjectedPicture(val start: Int, val end: Int, val url: String, val depth: Int)
 data class ProjectedStyle(val start: Int, val end: Int, val style: TextStyle, val value: String? = null)
 data class ProjectedBlock(
   val id: String, val start: Int, val end: Int, val bodyStart: Int, val bodyEnd: Int,
@@ -24,6 +26,7 @@ data class RenderedProjection(
   val styles: List<ProjectedStyle>,
   val sourceRanges: Map<String, CanonicalRange>,
   val tables: List<ProjectedTable> = emptyList(),
+  val pictures: List<ProjectedPicture> = emptyList(),
 ) {
   private val byId = blocks.associateBy { it.id }
   val graphemes by lazy(LazyThreadSafetyMode.NONE) { Graphemes(text) }
@@ -63,16 +66,18 @@ object RenderedText {
     val projected = mutableListOf<ProjectedBlock>()
     val styles = mutableListOf<ProjectedStyle>()
     val tables = mutableListOf<ProjectedTable>()
-    fun inlines(items: List<Inline>) {
+    val pictures = mutableListOf<ProjectedPicture>()
+    fun inlines(items: List<Inline>, depth: Int) {
       for (item in items) {
         val start = text.length
         when (item) {
           is Inline.Text -> text.append(item.text)
-          is Inline.Strong -> { inlines(item.inlines); styles += ProjectedStyle(start, text.length, TextStyle.BOLD) }
-          is Inline.Emphasis -> { inlines(item.inlines); styles += ProjectedStyle(start, text.length, TextStyle.ITALIC) }
-          is Inline.Strike -> { inlines(item.inlines); styles += ProjectedStyle(start, text.length, TextStyle.STRIKE) }
+          is Inline.Strong -> { inlines(item.inlines, depth); styles += ProjectedStyle(start, text.length, TextStyle.BOLD) }
+          is Inline.Emphasis -> { inlines(item.inlines, depth); styles += ProjectedStyle(start, text.length, TextStyle.ITALIC) }
+          is Inline.Strike -> { inlines(item.inlines, depth); styles += ProjectedStyle(start, text.length, TextStyle.STRIKE) }
           is Inline.InlineCode -> { text.append(item.code); styles += ProjectedStyle(start, text.length, TextStyle.CODE) }
-          is Inline.Link -> { inlines(item.inlines); styles += ProjectedStyle(start, text.length, TextStyle.LINK, item.url) }
+          is Inline.Link -> { inlines(item.inlines, depth); styles += ProjectedStyle(start, text.length, TextStyle.LINK, item.url) }
+          is Inline.Image -> { text.append(item.text); pictures += ProjectedPicture(start, text.length, item.url, depth) }
           is Inline.FootnoteRef -> {
             text.append("[${item.label}]")
             styles += ProjectedStyle(start, text.length, TextStyle.FOOTNOTE_REF, "#^" + item.label)
@@ -92,8 +97,8 @@ object RenderedText {
             text.append(prefix)
             val bodyStart = text.length
             val kind = when (block) {
-              is ArticleBlock.Paragraph -> { inlines(block.inlines); TextKind.PARAGRAPH }
-              is ArticleBlock.Heading -> { inlines(block.inlines); TextKind.HEADING }
+              is ArticleBlock.Paragraph -> { inlines(block.inlines, depth); TextKind.PARAGRAPH }
+              is ArticleBlock.Heading -> { inlines(block.inlines, depth); TextKind.HEADING }
               is ArticleBlock.CodeBlock -> { text.append(block.code.trimEnd('\n')); TextKind.CODE }
               is ArticleBlock.Table -> {
                 val cells = mutableListOf<List<TableCell>>()
@@ -138,7 +143,7 @@ object RenderedText {
       }
     }
     walk(blocks)
-    return RenderedProjection(text.toString(), projected, styles.filter { it.end > it.start }, sourceRanges, tables)
+    return RenderedProjection(text.toString(), projected, styles.filter { it.end > it.start }, sourceRanges, tables, pictures)
   }
 }
 

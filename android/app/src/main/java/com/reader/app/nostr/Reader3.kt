@@ -152,6 +152,14 @@ object Reader3 {
   /** The later change wins; of two at the same moment, the one from the greater device id. */
   fun isNewer(at: Long, by: String, thanAt: Long, thanBy: String): Boolean = at > thanAt || (at == thanAt && by > thanBy)
 
+  private val codeBlock = Regex("(?m)^(`{3,})[^\\n]*\\n[\\s\\S]*?^\\1`*$")
+  private val picture = Regex("""!\[(?:\\.|[^\]\\])*]\((?:<([^>\n]+)>|([^\s()<>]+))\)""")
+
+  /** Addresses of the pictures in a finished text, in reading order, each once. */
+  fun pictureAddresses(markdown: String): List<String> = picture.findAll(codeBlock.replace(markdown, ""))
+    .map { it.groupValues[1].ifEmpty { it.groupValues[2] } }.distinct()
+    .filter { it.startsWith("https://", true) || it.startsWith("http://", true) }.take(MAX_PICTURES).toList()
+
   /** A picture is known by its address in the text. */
   fun pictureKey(address: String): String = ReaderCore.sha256Hex(address.toByteArray(Charsets.UTF_8)).take(32)
 }

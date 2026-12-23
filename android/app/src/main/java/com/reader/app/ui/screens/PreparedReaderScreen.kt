@@ -332,6 +332,8 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   var paletteOpen by rememberSaveable(id) { mutableStateOf(false) }
   var showLabels by remember { mutableStateOf(false) }
   var appearance by remember { mutableStateOf(false) }
+  var pictureFrame by remember(id, part) { mutableStateOf<PictureFrame?>(null) }
+  var openPicture by remember(id, part) { mutableStateOf<com.reader.app.core.ProjectedPicture?>(null) }
   var expandedTable by remember(id, part) { mutableStateOf<Int?>(null) }
   var actions by remember { mutableStateOf<List<String>>(emptyList()) }
   var activeQuote by remember { mutableStateOf<HighlightEntity?>(null) }
@@ -386,7 +388,35 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   }
   LaunchedEffect(prepared) {
     val value = prepared ?: return@LaunchedEffect
-    content = withContext(Dispatchers.Default) { nativeArticleText(value.projection, context.resources.displayMetrics.density) }
+    val metrics = context.resources.displayMetrics
+    val known = if (value.projection.pictures.isEmpty() || settings.pictures == com.reader.app.prefs.PictureLoading.NEVER) emptyList() else db.pictures().of(id)
+    // Room only for what is here, or can come now. A picture that waits for Wi-Fi is its name.
+    val coming = known.any { !it.stored } && com.reader.app.sync.PictureStore.allowed(context, settings.pictures)
+    val frame = known.filter { it.stored || coming }.associate { it.src to ArticlePicture(it.src, it.width, it.height, app.pictures.file(id, it.src)) }
+      .takeIf { it.isNotEmpty() }?.let { PictureFrame(it, scope, metrics.density, metrics.heightPixels * 3 / 4) }
+    pictureFrame = frame
+    content = withContext(Dispatchers.Default) { nativeArticleText(value.projection, metrics.density, frame) }
+    if (coming) { withContext(Dispatchers.IO) { app.pictures.fetchFor(id) }; frame?.arrived() }
+  }
+  // While this article is open, no other device moves the place where it is read. It is offered instead.
+  DisposableEffect(id) {
+    app.openArticle = id
+    onDispose {
+      if (app.openArticle == id) app.openArticle = null
+    }
+  }
+  LaunchedEffect(id) {
+    db.links().observeWaitingProgress(id).collectLatest { waiting ->
+      if (waiting?.source == null) return@collectLatest
+      val place = kotlinx.serialization.json.Json.parseToJsonElement(waiting.value) as? kotlinx.serialization.json.JsonObject ?: return@collectLatest
+      fun field(name: String) = (place[name] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+      val share = (field("share").toIntOrNull() ?: return@collectLatest) / 1000f
+      val device = db.links().peer(waiting.source)?.name?.takeIf { it.isNotBlank() } ?: "your other device"
+      if (snackbar.showSnackbar("Read to ${(share * 100).toInt()} % on $device.", "Continue there", withDismissAction = true, duration = SnackbarDuration.Long) != SnackbarResult.ActionPerformed) return@collectLatest
+      val target = SemanticCursor(id, field("block"), field("offset").toIntOrNull() ?: 0)
+      val section = app.articles.index(id).sectionFor(target.blockId, share)
+      scope.launch { if (section == part) view?.jumpTo(target) else { initial = target; liveCursor = null; part = section } }
+    }
   }
   LaunchedEffect(actions) { activeQuote = actions.firstOrNull()?.let { db.highlights().byId(it) } }
 
@@ -878,6 +908,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
             AndroidView(factory = { NativeArticleView(it).also { view = it } },
               modifier = Modifier.widthIn(max = capWidth).fillMaxHeight().clipToBounds(),
               update = { native ->
+          native.pictures = pictureFrame
           native.monochrome = monochrome
           if (native.tag != styleKey) {
             native.display(id, ready.projection, text, settings, colors.text.toArgb(), colors.background.toArgb(), marginDp(settings.margin, wide), initial, linkColor = colors.link.toArgb())
@@ -937,6 +968,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
           }
           native.onMark = { actions = it }
           native.onTable = { expandedTable = it }
+          native.onPicture = { openPicture = it }
           native.onLink = ::openWeb
           native.onSelection = { session, sequence, range ->
             val source = doc
@@ -1015,6 +1047,14 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
     prepared?.projection?.let { projection ->
       TableViewer(projection, selected, settings, colors, onSelect = { expandedTable = it }, onDismiss = { expandedTable = null })
     }
+  }
+  openPicture?.let { shown ->
+    val picture = pictureFrame?.pictures?.get(com.reader.app.nostr.Reader3.pictureKey(shown.url))
+    val projection = prepared?.projection
+    if (picture == null || projection == null) openPicture = null
+    else PictureViewer(picture, projection.text.substring(shown.start + 1, shown.end - 1).takeIf { it != "image" }.orEmpty(),
+      projection.styles.firstOrNull { it.style == com.reader.app.core.TextStyle.LINK && it.start <= shown.start && it.end >= shown.end }?.value,
+      monochrome, colors, onOpen = ::openWeb, onDismiss = { openPicture = null })
   }
   if (appearance) AppearanceSheet(settings, onSettingsChange) { appearance = false }
   if (showLabels) {

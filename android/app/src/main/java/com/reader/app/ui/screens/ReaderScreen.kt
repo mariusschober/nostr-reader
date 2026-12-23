@@ -209,6 +209,7 @@ private fun inlineLen(i: com.reader.app.core.Inline): Int = when (i) {
   is com.reader.app.core.Inline.InlineCode -> 0
   is com.reader.app.core.Inline.Link -> i.inlines.sumOf { inlineLen(it) }
   is com.reader.app.core.Inline.FootnoteRef -> 0
+  is com.reader.app.core.Inline.Image -> i.text.length
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)

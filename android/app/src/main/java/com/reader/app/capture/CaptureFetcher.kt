@@ -14,7 +14,7 @@ import okhttp3.Request
 
 /**
  * Bounded article HTTP fetch. Single document request only:
- * - no subresource fetches (images, scripts, CSS are never requested),
+ * - no scripts, styles or frames; pictures of the finished article separately, if the reader allows them,
  * - no cookie jar, no Authorization header, no credential import,
  * - default TLS hostname verification (never disabled),
  * - manual redirect handling so every hop is structurally + DNS validated.
@@ -22,6 +22,8 @@ import okhttp3.Request
 class CaptureFetcher(
   private val http: CaptureHttp = OkHttpCaptureHttp(),
   private val resolver: CaptureUrlPolicy.AddressResolver = CaptureUrlPolicy.productionResolver,
+  private val mimes: Set<String> = ALLOWED_MIME,
+  private val maxBytes: Int = MAX_EXPANDED_BYTES,
 ) {
   data class FetchedPage(
     val finalUrl: String,
@@ -43,6 +45,13 @@ class CaptureFetcher(
     const val MAX_CHAIN_BYTES = 8 * 1024 * 1024
     /** The host was found, but nothing speaks a trustworthy https there. */
     private val NO_SECURE_ANSWER = setOf("connection_refused_retryable", "tls_retryable")
+    /** One picture before it is made small. */
+    const val MAX_PICTURE_BYTES = 10 * 1024 * 1024
+    val PICTURE_MIME = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/avif")
+
+    /** The same rules for a picture of a page this phone saved: no cookies, no referrer, public https addresses only. */
+    fun forPictures() = CaptureFetcher(OkHttpCaptureHttp(accept = "image/avif,image/webp,image/*;q=0.8", maxBytes = MAX_PICTURE_BYTES),
+      mimes = PICTURE_MIME, maxBytes = MAX_PICTURE_BYTES)
     val ALLOWED_MIME = setOf("text/html", "application/xhtml+xml")
   }
 
@@ -78,7 +87,7 @@ class CaptureFetcher(
           throw e
         }
       chainBytes += response.body.size
-      if (chainBytes > MAX_CHAIN_BYTES) {
+      if (chainBytes > maxOf(MAX_CHAIN_BYTES, maxBytes + 1024 * 1024)) {
         throw CaptureException("body_too_large", "This page's redirect chain is too large to capture")
       }
       if (response.isRedirect) {
@@ -121,10 +130,10 @@ class CaptureFetcher(
       }
       val contentType = response.header("Content-Type") ?: ""
       val mime = contentType.substringBefore(';').trim().lowercase()
-      if (mime !in ALLOWED_MIME) {
+      if (mime !in mimes) {
         throw CaptureException("unsupported_mime", "This link is a ${mime.ifBlank { "non-article" }} file, not an article page")
       }
-      val expanded = response.bodyBytes(MAX_COMPRESSED_BYTES, MAX_EXPANDED_BYTES, response.header("Content-Encoding"))
+      val expanded = response.bodyBytes(maxOf(MAX_COMPRESSED_BYTES, maxBytes), maxBytes, response.header("Content-Encoding"))
       if (expanded.isEmpty()) throw CaptureException("empty_page", "This page has no readable content")
       // Final destination re-validation (defense in depth; DNS may have
       // changed between the pre-check and connect — the socket guard fails
@@ -189,6 +198,8 @@ interface CaptureHttp {
 
 class OkHttpCaptureHttp(
   dns: Dns = CaptureDns(),
+  private val accept: String = "text/html,application/xhtml+xml",
+  private val maxBytes: Int = CaptureFetcher.MAX_EXPANDED_BYTES,
 ) : CaptureHttp {
   override fun checkRoute(uri: URI) {
     try { PublicNetworkRoute.requireDirect(uri) }
@@ -216,7 +227,7 @@ class OkHttpCaptureHttp(
       val request = Request.Builder()
         .url(url)
         .header("User-Agent", USER_AGENT)
-        .header("Accept", "text/html,application/xhtml+xml")
+        .header("Accept", accept)
         .header("Accept-Encoding", "gzip")
         .get()
         .build()
@@ -260,7 +271,7 @@ class OkHttpCaptureHttp(
       for (name in response.headers.names()) put(name, response.headers[name] ?: "")
     }
     val declared = response.header("Content-Length")?.trim()?.toLongOrNull()
-    if (declared != null && declared > CaptureFetcher.MAX_EXPANDED_BYTES) {
+    if (declared != null && declared > maxBytes) {
       throw CaptureException("body_too_large", "This page is too large to capture")
     }
     val raw = try {
@@ -273,7 +284,7 @@ class OkHttpCaptureHttp(
         val n = source.read(buf)
         if (n < 0) break
         total += n
-        if (total > CaptureFetcher.MAX_EXPANDED_BYTES) {
+        if (total > maxBytes) {
           throw CaptureException("body_too_large", "This page is too large to capture")
         }
         out.write(buf, 0, n)

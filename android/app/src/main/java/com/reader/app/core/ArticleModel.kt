@@ -38,6 +38,8 @@ sealed interface Inline {
   data class InlineCode(val code: String) : Inline
   data class Link(val inlines: List<Inline>, val url: String) : Inline
   data class FootnoteRef(val label: String) : Inline
+  /** Its text is part of the article and never changes, whether or not the picture itself is there. */
+  data class Image(val url: String, val alt: String) : Inline { val text: String get() = "[$alt]" }
 }
 
 object ArticleParser {
@@ -165,9 +167,7 @@ object ArticleParser {
           else out.addAll(inlinesOf(c))
         }
         is Image -> {
-          // Images surface as alt text inline; block-level images handled by renderer separately.
-          val alt = textOf(c).ifBlank { "image" }
-          out.add(Inline.Text("[$alt]"))
+          out.add(Inline.Image(c.destination, textOf(c).ifBlank { "image" }))
         }
         is HtmlInline -> InlineHtml.shown(c.literal).let { if (it.isNotEmpty()) out.add(Inline.Text(it)) }
         is HardLineBreak -> out.add(Inline.Text("\n"))
@@ -208,6 +208,7 @@ object ArticleParser {
         is Inline.InlineCode -> {} // skipped for narration
         is Inline.Link -> inlineText(i.inlines)
         is Inline.FootnoteRef -> {}
+        is Inline.Image -> append(i.text)
       }
     }
     for (b in blocks) when (b) {
