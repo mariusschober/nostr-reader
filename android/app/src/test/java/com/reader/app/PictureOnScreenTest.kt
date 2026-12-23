@@ -141,6 +141,42 @@ class PictureOnScreenTest {
     assertTrue("holding still selects a word", hold(0f))
   }
 
+  private val long = (1..60).joinToString("\n\n") { "Paragraph number $it of a text that is long enough to go over more than one line on the screen of a phone." }
+  private fun tap(x: Float, time: Long) {
+    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) MotionEvent.obtain(time, time + 10, action, x, height / 2f, 0).let { view.dispatchTouchEvent(it); it.recycle() }
+    shadowOf(Looper.getMainLooper()).idle()
+  }
+
+  @Test fun noLineIsCutInTwoByATurnedPage() {
+    show(long, emptyMap()); load(); drawn()
+    // What the text view leaves free around its text when it is scrolled.
+    fun whole(): List<Int> = (0 until body.layout.lineCount).filter {
+      body.layout.getLineTop(it) >= body.scrollY && body.layout.getLineBottom(it) <= body.scrollY + body.height - body.totalPaddingTop - body.totalPaddingBottom
+    }
+    repeat(4) {
+      val before = whole()
+      view.turnPage(true)
+      assertEquals(before.last(), whole().first())
+    }
+    repeat(3) {
+      val before = whole()
+      view.turnPage(false)
+      assertTrue(whole().last() in before.first()..before.first() + 1)
+    }
+  }
+
+  @Test fun aTapInTheMarginTurnsThePage() {
+    show(long, emptyMap()); load(); drawn()
+    view.edgeTaps = true
+    assertTrue(body.left > 5)
+    tap(width - 2f, 2_000)
+    val turned = body.scrollY
+    assertTrue(turned > 0)
+    tap(2f, 6_000)
+    assertEquals(0, body.scrollY)
+    assertEquals(body.selectionStart, body.selectionEnd)
+  }
+
   @Test fun theTextForgetsWhereItWasTappedWhenAPictureOpensOverIt() {
     show((1..80).joinToString("\n\n") { "Paragraph number $it of the text." }, emptyMap()); load()
     android.text.Selection.setSelection(body.text as android.text.Spannable, 5)

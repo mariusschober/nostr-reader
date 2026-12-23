@@ -253,7 +253,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val layout = body.layout ?: return
     if (body.height <= 0) return
     if (forward && (maxScrollY() == 0 || isAtEnd()) || !forward && body.scrollY <= 0) { onBeyond(forward); return }
-    val target = pageTurnTarget(layout, body.scrollY - body.paddingTop, body.height, forward) + body.paddingTop
+    // Once it is scrolled, a text view draws no text in its padding: that much less of the text is on screen.
+    val target = pageTurnTarget(layout, body.scrollY, body.height - body.totalPaddingTop - body.totalPaddingBottom, forward)
     body.scrollTo(0, target.coerceIn(0, maxScrollY()))
     onAtEnd(isAtEnd())
   }
@@ -280,7 +281,22 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   }
   private fun recycleVelocity() { velocity?.recycle(); velocity = null; flingEligible = false }
 
+  private var fromMargin = false
+  /**
+   * The margin beside the text belongs to the page: a thumb rests there to turn it or to scroll. The
+   * text view would not hear of it, so the touch counts as one at the edge of the text.
+   */
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    val start = event.actionMasked == MotionEvent.ACTION_DOWN
+    if (start) fromMargin = body.width > 2 && (event.x < body.left || event.x >= body.right)
+    if (!fromMargin) return dispatchArticleTouch(event)
+    val inside = MotionEvent.obtain(event)
+    inside.offsetLocation(event.x.coerceIn(body.left + 1f, body.right - 1f) - event.x, 0f)
+    // Resting there selects nothing.
+    return dispatchArticleTouch(inside).also { inside.recycle(); if (start) body.cancelLongPress() }
+  }
+
+  private fun dispatchArticleTouch(event: MotionEvent): Boolean {
     val dx = event.x - swipeX
     val dy = event.y - swipeY
     when (event.actionMasked) {
