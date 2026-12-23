@@ -417,7 +417,6 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
         }
       }
     }
-    }
   }
   // While this article is open, no other device moves the place where it is read. It is offered instead.
   DisposableEffect(id) {
