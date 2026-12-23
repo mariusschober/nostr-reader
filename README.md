@@ -15,7 +15,7 @@ Encrypted delivery over Nostr. No Reader account. No Reader-operated backend.</p
   <a href="LICENSE">MIT license</a>
 </p>
 
-**Current status: 0.9.0-beta.2.** Chrome → Android is implemented and has focused physical-device verification. This is a source-build beta, not a store release. macOS is a reference package; iOS is not implemented. See [known limitations](KNOWN_LIMITATIONS.md) before relying on it. The September 9 completion is installed and verified on TCL: see [current status](CONTINUE.md), [UI completion evidence](UI_UX_COMPLETION_REPORT.md), and the [documentation index](docs/README.md).
+**Current status: 0.9.0-beta.3.** Chrome → Android is implemented and has focused physical-device verification. This is a source-build beta, not a store release. macOS is a reference package; iOS is not implemented. See [known limitations](KNOWN_LIMITATIONS.md) before relying on it. The September 9 completion is installed and verified on TCL: see [current status](CONTINUE.md), [UI completion evidence](UI_UX_COMPLETION_REPORT.md), and the [documentation index](docs/README.md).
 
 ## Why Reader?
 

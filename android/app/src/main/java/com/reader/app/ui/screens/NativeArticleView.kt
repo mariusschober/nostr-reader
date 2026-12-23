@@ -43,7 +43,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       pictures?.width = MeasureSpec.getSize(widthSpec) - totalPaddingLeft - totalPaddingRight
       super.onMeasure(widthSpec, heightSpec)
     }
-    private var searched: CharSequence? = null
+    /** The text whose pictures have been looked up; null to look again. */
+    var searched: CharSequence? = null
     private var spans: List<Pair<PictureSpan, Int>> = emptyList()
     override fun onDraw(canvas: Canvas) {
       super.onDraw(canvas)
@@ -151,8 +152,42 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       field?.changed = {}
       field = value
       body.pictures = value
-      value?.changed = { body.invalidate() }
+      value?.changed = { fitPictures() }
     }
+  private val fitLater = Runnable { fitPictures() }
+  /**
+   * Gives room to pictures that came after the text was shown. Selection and highlights stay, and so
+   * does the line at the top of the screen. Never under a moving finger or page.
+   */
+  private fun fitPictures() {
+    removeCallbacks(fitLater)
+    body.invalidate()
+    val frame = pictures ?: return
+    val text = body.text as? Spannable ?: return
+    val value = projection?.takeIf { it.text.length == text.length } ?: return
+    val missing = value.pictures.filter { it.end > it.start && frame.of(it) != null && text.getSpans(it.start, it.end, PictureSpan::class.java).isEmpty() }
+    if (missing.isEmpty()) return
+    if (gestureActive || restoring || !fling.isFinished) { postDelayed(fitLater, 250); return }
+    val layout = body.layout
+    val top = body.scrollY - body.totalPaddingTop
+    val line = layout?.getLineForVertical(top.coerceAtLeast(0))
+    val passage = line?.let(layout::getLineStart)
+    val within = if (line == null) 0 else top - layout.getLineTop(line)
+    val atTop = body.scrollY <= 0
+    missing.forEach { text.addPicture(it, value, frame, resources.displayMetrics.density) }
+    body.searched = null
+    body.requestLayout()
+    if (passage == null || atTop) return
+    val generation = displayGeneration
+    restoring = true
+    body.doOnPreDraw {
+      if (generation != displayGeneration) return@doOnPreDraw
+      restoring = false
+      val now = body.layout ?: return@doOnPreDraw
+      body.scrollTo(0, (now.getLineTop(now.getLineForOffset(passage)) + within + body.totalPaddingTop).coerceIn(0, maxScrollY()))
+      onAtEnd(isAtEnd())
+    }
+  }
   /** Viewport position for overlay affordances (e.g. back-to-top). */
   var onAtEnd: (Boolean) -> Unit = {}
   var onViewport: (scrollY: Int, viewportHeight: Int) -> Unit = { _, _ -> }
@@ -682,6 +717,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       body.setText(text, TextView.BufferType.SPANNABLE)
       clearIdleTextCursor()
       restore()
+      // Those that came while the text was being prepared.
+      fitPictures()
     } else restore()
     body.post { updateTableStyles() }
   }
@@ -1293,11 +1330,15 @@ fun nativeArticleText(value: RenderedProjection, density: Float = 1f, pictures: 
     if (it.kind == TextKind.CODE || it.kind == TextKind.TABLE) span(TypefaceSpan("monospace"), it.start, it.end)
     if (it.depth > 0) span(LeadingMarginSpan.Standard((it.depth * 16 * density).toInt()), it.start, it.end)
   }
-  if (pictures != null) value.pictures.forEach {
-    val picture = pictures.pictures[com.reader.app.nostr.Reader3.pictureKey(it.url)] ?: return@forEach
-    span(PictureSpan(picture, value.text.substring(it.start, it.end), pictures, (it.depth * 16 * density).toInt()), it.start, it.end)
-  }
+  if (pictures != null) value.pictures.forEach { out.addPicture(it, value, pictures, density) }
   return out
+}
+
+private fun PictureFrame.of(place: ProjectedPicture): ArticlePicture? = pictures[com.reader.app.nostr.Reader3.pictureKey(place.url)]
+
+private fun Spannable.addPicture(place: ProjectedPicture, value: RenderedProjection, frame: PictureFrame, density: Float) {
+  val picture = frame.of(place) ?: return
+  if (place.end > place.start) setSpan(PictureSpan(picture, value.text.substring(place.start, place.end), frame, (place.depth * 16 * density).toInt()), place.start, place.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 }
 
 

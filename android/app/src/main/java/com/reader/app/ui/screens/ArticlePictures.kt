@@ -38,7 +38,10 @@ class ArticlePicture(val src: String, val width: Int, val height: Int, val file:
  * The pictures of one displayed article part, and the measure they are drawn to. Text and offsets are
  * those of the article without pictures: a picture only covers the words "[...]" that name it.
  */
-class PictureFrame(val pictures: Map<String, ArticlePicture>, private val scope: CoroutineScope, internal val density: Float, internal val tallest: Int) {
+class PictureFrame(pictures: Map<String, ArticlePicture>, private val scope: CoroutineScope, internal val density: Float, internal val tallest: Int) {
+  /** What there is room for in the text. Main thread. */
+  var pictures = pictures
+    private set
   /** Width of the text column, set before the text is laid out. */
   var width = 0
   /** The line spacing of the text also stretches the line a picture stands in; the picture makes up for it. */
@@ -74,8 +77,8 @@ class PictureFrame(val pictures: Map<String, ArticlePicture>, private val scope:
   }
   internal fun held(): Int = bitmaps.size
 
-  /** More pictures have arrived. */
-  fun arrived() { loading.clear(); changed() }
+  /** More pictures were announced or have arrived, also while the article is being read. Room once given stays. */
+  fun arrived(more: Map<String, ArticlePicture> = emptyMap()) { pictures = pictures + more; loading.clear(); changed() }
 }
 
 /** Decoded no larger than needed for [target] pixels of width; null if the file is missing or no picture. */

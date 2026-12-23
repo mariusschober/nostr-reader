@@ -45,7 +45,7 @@ class PictureOnScreenTest {
 
   @After fun stop() = scope.cancel()
 
-  private fun show(text: String, pictures: Map<String, Bitmap>) {
+  private fun show(text: String, pictures: Map<String, Bitmap>, later: Boolean = false): Map<String, ArticlePicture> {
     val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
     val files = pictures.entries.associate { (url, bitmap) ->
       val key = Reader3.pictureKey(url)
@@ -53,7 +53,7 @@ class PictureOnScreenTest {
       key to ArticlePicture(key, bitmap.width, bitmap.height, file)
     }
     val value = RenderedText.project(ArticleParser.parseWithSources(text))
-    frame = PictureFrame(files, scope, 2f, 1200)
+    frame = PictureFrame(if (later) emptyMap() else files, scope, 2f, 1200)
     view = NativeArticleView(activity)
     activity.setContentView(view, ViewGroup.LayoutParams(-1, -1))
     view.pictures = frame
@@ -68,6 +68,7 @@ class PictureOnScreenTest {
       val made = Class.forName("android.view.ThreadedRenderer").declaredConstructors.first().apply { isAccessible = true }
       field.set(info, made.newInstance(*made.parameterTypes.map { when (it) { android.content.Context::class.java -> activity; Boolean::class.javaPrimitiveType -> false; else -> "t" } }.toTypedArray()))
     }
+    return files
   }
 
   private fun drawn(): Bitmap {
@@ -93,6 +94,37 @@ class PictureOnScreenTest {
     assertEquals(0, count(Color.RED))
     load()
     assertTrue("the picture is on screen", count(Color.RED) > 5_000)
+  }
+
+  /** Chrome sends the text first. The article is open when the pictures are announced and come. */
+  @Test fun aPictureThatComesWhileTheArticleIsOpenIsShownInTheText() {
+    val files = show("Before\n\n![](https://e.org/cat.png)\n\nAfter the picture.", mapOf("https://e.org/cat.png" to plain(Color.RED)), later = true)
+    load()
+    assertEquals(0, count(Color.RED))
+    frame.arrived(files)
+    load(); again(); drawn(); load()
+    assertTrue("the picture is on screen", count(Color.RED) > 5_000)
+  }
+
+  @Test fun aPictureThatComesLateDoesNotMoveThePassageOrTheSelection() {
+    val text = "![](https://e.org/cat.png)\n\n" + (1..80).joinToString("\n\n") { "Paragraph number $it of the text." }
+    val files = show(text, mapOf("https://e.org/cat.png" to plain(Color.RED)), later = true)
+    load()
+    val at = body.text.indexOf("Paragraph number 40 ")
+    fun place() = body.layout.getLineTop(body.layout.getLineForOffset(at)) - body.scrollY
+    body.scrollTo(0, body.layout.getLineTop(body.layout.getLineForOffset(at)) - 100)
+    android.text.Selection.setSelection(body.text as android.text.Spannable, at, at + 9)
+    val before = place(); val height = body.layout.height
+    frame.arrived(files)
+    load(); again()
+    assertTrue("room was made", body.layout.height > height + 300)
+    assertEquals(before, place())
+    assertEquals(at to at + 9, body.selectionStart to body.selectionEnd)
+  }
+  private fun again() {
+    view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+    view.layout(0, 0, width, height)
+    body.viewTreeObserver.dispatchOnPreDraw()
   }
 
   @Test fun bothHalvesOfAPictureTakeATap() {

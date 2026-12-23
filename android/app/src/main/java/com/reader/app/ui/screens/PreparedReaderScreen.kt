@@ -388,14 +388,27 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   LaunchedEffect(prepared) {
     val value = prepared ?: return@LaunchedEffect
     val metrics = context.resources.displayMetrics
-    val known = if (value.projection.pictures.isEmpty() || settings.pictures == com.reader.app.prefs.PictureLoading.NEVER) emptyList() else db.pictures().of(id)
+    if (value.projection.pictures.isEmpty() || settings.pictures == com.reader.app.prefs.PictureLoading.NEVER) {
+      pictureFrame = null
+      content = withContext(Dispatchers.Default) { nativeArticleText(value.projection, metrics.density) }
+      return@LaunchedEffect
+    }
     // Room only for what is here, or can come now. A picture that waits for Wi-Fi is its name.
-    val coming = known.any { !it.stored } && com.reader.app.sync.PictureStore.allowed(context, settings.pictures)
-    val frame = known.filter { it.stored || coming }.associate { it.src to ArticlePicture(it.src, it.width, it.height, app.pictures.file(id, it.src)) }
-      .takeIf { it.isNotEmpty() }?.let { PictureFrame(it, scope, metrics.density, metrics.heightPixels * 3 / 4) }
+    fun shown(known: List<com.reader.app.data.PictureEntity>): Map<String, ArticlePicture> {
+      val allowed = known.any { !it.stored } && com.reader.app.sync.PictureStore.allowed(context, settings.pictures)
+      return known.filter { it.stored || allowed }.associate { it.src to ArticlePicture(it.src, it.width, it.height, app.pictures.file(id, it.src)) }
+    }
+    val frame = PictureFrame(shown(db.pictures().of(id)), scope, metrics.density, metrics.heightPixels * 3 / 4)
     pictureFrame = frame
     content = withContext(Dispatchers.Default) { nativeArticleText(value.projection, metrics.density, frame) }
-    if (coming) { withContext(Dispatchers.IO) { app.pictures.fetchFor(id) }; frame?.arrived() }
+    // The pictures follow the text by some seconds, so the article is often open before they are even announced.
+    val asked = HashSet<String>()
+    db.pictures().observe(id).distinctUntilChanged().collect { known ->
+      val pictures = shown(known)
+      frame.arrived(pictures)
+      val missing = known.filter { !it.stored && it.src in pictures }.map { it.src }
+      if (asked.addAll(missing)) launch(Dispatchers.IO) { app.pictures.fetchFor(id) }
+    }
   }
   // While this article is open, no other device moves the place where it is read. It is offered instead.
   DisposableEffect(id) {
