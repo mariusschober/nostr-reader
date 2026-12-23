@@ -78,9 +78,11 @@ data class SentArticleEntity(
 data class SyncedArticle(
   val documentId: String, val title: String, val sourceUrl: String?, val list: String,
   val progressBlockId: String?, val progressCharOffset: Int, val progressFraction: Float,
-  val lastOpenedAt: Long, val createdAt: Long, val updatedAt: Long, val marks: Int,
+  val lastOpenedAt: Long, val capturedAt: Long, val createdAt: Long, val updatedAt: Long, val marks: Int,
 )
 data class SyncedLabel(val documentId: String, val name: String, val normalized: String, val createdAt: Long)
+
+private const val DELETED_ARTICLES = "(SELECT id FROM sync_state WHERE kind = 'place' AND value = '\"deleted\"')"
 
 @Dao
 interface DeviceLinkDao {
@@ -101,22 +103,39 @@ interface DeviceLinkDao {
 
   @Query("SELECT COUNT(*) FROM outgoing WHERE channelId = :channelId AND topic = :topic") suspend fun waitingOutgoing(channelId: String, topic: String): Int
 
-  /** What was saved here after the connection was made and did not come through it. */
-  @Query("INSERT OR IGNORE INTO sent_articles (channelId, documentId, library, state, sentAt, expiresAt, picturesAt) SELECT :channelId, documentId, 0, 'waiting', 0, 0, 0 FROM documents WHERE createdAt > :since AND documentId NOT IN (SELECT documentId FROM transfer_outcomes WHERE channelId = :channelId AND status != 'rejected')")
-  suspend fun offerNew(channelId: String, since: Long)
+  /** Messages nobody has refused yet. One that keeps failing must not hold up the others. */
+  @Query("SELECT COUNT(*) FROM outgoing WHERE channelId = :channelId AND topic = :topic AND attempts < 2") suspend fun freshOutgoing(channelId: String, topic: String): Int
+  @Query("DELETE FROM outgoing WHERE channelId = :channelId AND topic = 'article' AND payload LIKE '%\"transferId\":\"' || :transferId || '\"%'") suspend fun dropTransfer(channelId: String, transferId: String)
+
+  /**
+   * What was saved here after the connection was made and did not come through it. An article from
+   * Chrome waits until [settledBefore]: the other phone may be getting it from there as well, and says so.
+   */
+  @Query("INSERT OR IGNORE INTO sent_articles (channelId, documentId, library, state, sentAt, expiresAt, picturesAt) SELECT :channelId, documentId, 0, 'waiting', 0, 0, 0 FROM documents WHERE createdAt > :since AND documentId NOT IN (SELECT documentId FROM transfer_outcomes WHERE channelId = :channelId AND status != 'rejected') AND documentId NOT IN " + DELETED_ARTICLES + " AND (createdAt <= :settledBefore OR documentId NOT IN (SELECT documentId FROM transfer_outcomes WHERE status = 'stored' AND channelId NOT IN (SELECT channelId FROM peers WHERE kind = 'android')))")
+  suspend fun offerNew(channelId: String, since: Long, settledBefore: Long)
   /** All the rest, except what the other phone has told of itself, or deleted. */
-  @Query("INSERT OR IGNORE INTO sent_articles (channelId, documentId, library, state, sentAt, expiresAt, picturesAt) SELECT :channelId, documentId, 1, 'waiting', 0, 0, 0 FROM documents WHERE documentId NOT IN (SELECT documentId FROM transfer_outcomes WHERE channelId = :channelId AND status != 'rejected') AND documentId NOT IN (SELECT id FROM sync_state WHERE (kind = 'article' AND source = :channelId) OR (kind = 'place' AND value = '\"deleted\"'))")
+  @Query("INSERT OR IGNORE INTO sent_articles (channelId, documentId, library, state, sentAt, expiresAt, picturesAt) SELECT :channelId, documentId, 1, 'waiting', 0, 0, 0 FROM documents WHERE documentId NOT IN (SELECT documentId FROM transfer_outcomes WHERE channelId = :channelId AND status != 'rejected') AND documentId NOT IN (SELECT id FROM sync_state WHERE kind = 'article' AND source = :channelId) AND documentId NOT IN " + DELETED_ARTICLES)
   suspend fun offerLibrary(channelId: String)
+  /** The other phone says that it has the article. */
+  @Query("INSERT OR IGNORE INTO sent_articles (channelId, documentId, library, state, sentAt, expiresAt, picturesAt) VALUES (:channelId, :documentId, 0, 'received', 0, 0, :now)")
+  suspend fun addHeld(channelId: String, documentId: String, now: Long)
+  @Query("UPDATE sent_articles SET state = 'received', picturesAt = :now WHERE channelId = :channelId AND documentId = :documentId AND state = 'waiting'")
+  suspend fun markHeld(channelId: String, documentId: String, now: Long)
+  /** Articles of the library under way without a receipt. */
+  @Query("SELECT COUNT(*) FROM sent_articles WHERE channelId = :channelId AND library = 1 AND state = 'sent' AND sentAt > :since") suspend fun underWay(channelId: String, since: Long): Int
+  @Query("SELECT COUNT(*) FROM sent_articles WHERE library = 1 AND state = 'waiting'") suspend fun waitingLibrary(): Int
   /** The relays have forgotten it, no receipt came, and the other phone has been there since. */
   @Query("UPDATE sent_articles SET state = 'waiting' WHERE channelId = :channelId AND state = 'sent' AND expiresAt <= :nowSecs AND sentAt < :heardAt")
   suspend fun offerAgain(channelId: String, nowSecs: Long, heardAt: Long)
-  @Query("SELECT s.* FROM sent_articles s JOIN documents d ON d.documentId = s.documentId WHERE s.channelId = :channelId AND s.state = 'waiting' AND (s.library = 0 OR :unmetered) ORDER BY s.library, d.createdAt DESC LIMIT 1")
-  suspend fun nextArticle(channelId: String, unmetered: Boolean): SentArticleEntity?
+  @Query("SELECT s.* FROM sent_articles s JOIN documents d ON d.documentId = s.documentId WHERE s.channelId = :channelId AND s.state = 'waiting' AND (s.library = 0 OR :library) AND s.documentId NOT IN " + DELETED_ARTICLES + " ORDER BY s.library, d.createdAt DESC LIMIT 1")
+  suspend fun nextArticle(channelId: String, library: Boolean): SentArticleEntity?
   @Query("SELECT * FROM sent_articles WHERE channelId = :channelId AND documentId = :documentId") suspend fun sent(channelId: String, documentId: String): SentArticleEntity?
+  @Query("SELECT * FROM sent_articles WHERE channelId = :channelId AND transferId = :transferId") suspend fun sentAs(channelId: String, transferId: String): SentArticleEntity?
   @Query("SELECT * FROM sent_articles s WHERE channelId = :channelId AND state IN ('sent', 'received') AND picturesAt = 0 AND EXISTS (SELECT 1 FROM pictures p WHERE p.documentId = s.documentId) AND NOT EXISTS (SELECT 1 FROM pictures p WHERE p.documentId = s.documentId AND (p.stored = 0 OR p.addedAt > :before)) LIMIT :limit")
   suspend fun picturesToSend(channelId: String, before: Long, limit: Int): List<SentArticleEntity>
   @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putSent(value: SentArticleEntity)
-  @Query("SELECT COUNT(*) FROM sent_articles WHERE channelId = :channelId AND state = 'waiting'") fun observeWaitingArticles(channelId: String): Flow<Int>
+  @Query("SELECT COUNT(*) FROM sent_articles WHERE channelId = :channelId AND state = 'waiting' AND documentId IN (SELECT documentId FROM documents) AND documentId NOT IN " + DELETED_ARTICLES) fun observeWaitingArticles(channelId: String): Flow<Int>
+  @Query("SELECT COUNT(*) FROM sent_articles WHERE channelId = :channelId AND state = 'refused' AND documentId IN (SELECT documentId FROM documents)") fun observeRefusedArticles(channelId: String): Flow<Int>
   @Query("DELETE FROM sent_articles WHERE channelId NOT IN (SELECT channelId FROM channels WHERE revokedAt IS NULL)") suspend fun forgetSent()
   @Query("SELECT EXISTS(SELECT 1 FROM channels c JOIN peers p ON p.channelId = c.channelId WHERE p.kind = 'android' AND c.trustedSenderPubkey = :sender AND c.receiverPubkey = :receiver)")
   suspend fun appOf(sender: String, receiver: String): Boolean
@@ -143,7 +162,7 @@ interface DeviceLinkDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putState(value: SyncStateEntity)
   @Query("DELETE FROM sync_state WHERE at < :before AND value = 'null'") suspend fun purgeRemovals(before: Long)
 
-  @Query("SELECT documentId, title, sourceUrl, list, progressBlockId, progressCharOffset, progressFraction, lastOpenedAt, createdAt, updatedAt, (SELECT COUNT(*) FROM highlights h WHERE h.documentId = documents.documentId) AS marks FROM documents")
+  @Query("SELECT documentId, title, sourceUrl, list, progressBlockId, progressCharOffset, progressFraction, lastOpenedAt, capturedAt, createdAt, updatedAt, (SELECT COUNT(*) FROM highlights h WHERE h.documentId = documents.documentId) AS marks FROM documents")
   suspend fun articles(): List<SyncedArticle>
   @Query("SELECT a.documentId AS documentId, l.name AS name, l.normalized AS normalized, a.createdAt AS createdAt FROM document_labels a JOIN labels l ON l.labelId = a.labelId")
   suspend fun labels(): List<SyncedLabel>

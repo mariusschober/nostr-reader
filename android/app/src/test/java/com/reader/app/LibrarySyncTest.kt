@@ -121,7 +121,7 @@ class LibrarySyncTest {
     assertEquals("archived", b.place(doc(1)))
     assertTrue(b.view().containsKey("label ${doc(1).takeLast(4)} physik"))
     now += 60_000
-    a.save(doc(1)); a.sync.sentAgain(doc(1))
+    a.save(doc(1)); a.sync.sentAgain(doc(1), now)
     meet(a, b)
     assertEquals("inbox", a.place(doc(1)))
     assertEquals("inbox", b.place(doc(1)))

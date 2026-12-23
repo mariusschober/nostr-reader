@@ -31,12 +31,12 @@ class ArticleSender(
     val id = channel.channelId
     val peer = dao.peer(id)?.takeIf { it.app && it.can(CAPABILITY) } ?: return false
     val now = clock()
-    dao.offerNew(id, channel.createdAt)
+    dao.offerNew(id, channel.createdAt, now - SETTLE_MILLIS)
     dao.offerAgain(id, now / 1000, peer.heardAt)
-    if (dao.waitingOutgoing(id, ARTICLE) == 0) {
+    if (room(id, ARTICLE)) {
       var bytes = 0
       while (bytes < BATCH_BYTES) {
-        val next = dao.nextArticle(id, unmetered()) ?: break
+        val next = dao.nextArticle(id, library(id)) ?: break
         val messages = messages(channel, next)
         // Gone since, or nothing another device could store.
         if (messages == null) { dao.putSent(next.copy(state = "refused")); continue }
@@ -47,7 +47,7 @@ class ArticleSender(
         bytes += messages.second.sumOf { it.length }
       }
     }
-    if (peer.can("pictures-1") && dao.waitingOutgoing(id, SLICE) == 0 && picturesAllowed()) {
+    if (peer.can("pictures-1") && room(id, SLICE) && picturesAllowed()) {
       for (row in dao.picturesToSend(id, now - 60_000, 2)) {
         val messages = withContext(Dispatchers.Default) { pictures(channel, row.documentId, peer.can("avif"), now / 1000) }
         db.withTransaction {
@@ -57,6 +57,23 @@ class ArticleSender(
       }
     }
     return dao.waitingOutgoing(id, ARTICLE) + dao.waitingOutgoing(id, SLICE) > 0
+  }
+
+  private suspend fun room(id: String, topic: String) = dao.freshOutgoing(id, topic) == 0 && dao.waitingOutgoing(id, topic) < MAX_WAITING
+
+  /**
+   * Whether the library may go on now. The other phone puts articles together from messages that
+   * arrive in any order, so only some are under way at a time. A receipt can get lost: a day is enough.
+   */
+  private suspend fun library(id: String) = unmetered() && dao.underWay(id, clock() - 86_400_000) < MAX_UNDER_WAY
+
+  /** No relay takes this message, so what it is a part of cannot arrive. */
+  suspend fun giveUp(message: OutgoingEntity) = db.withTransaction {
+    dao.dropOutgoing(message.id)
+    if (message.topic != ARTICLE) return@withTransaction
+    val transferId = (Json.parseToJsonElement(message.payload).jsonObject["transferId"] as? JsonPrimitive)?.contentOrNull ?: return@withTransaction
+    dao.sentAs(message.channelId, transferId)?.takeIf { it.state == "sent" }?.let { dao.putSent(it.copy(state = "refused")) }
+    dao.dropTransfer(message.channelId, transferId)
   }
 
   private suspend fun messages(channel: ChannelEntity, row: SentArticleEntity): Pair<String, List<String>>? {
@@ -80,7 +97,9 @@ class ArticleSender(
       }.toString().toByteArray(Charsets.UTF_8))
       val messages = mutableListOf<String>()
       // First where it belongs and how far it was read, or it would lie unread in the other Inbox for a moment.
-      for (part in known.map { Reader3.Entry(it.kind, it.id, Json.parseToJsonElement(it.value), it.at, it.by) }.chunked(10)) messages += Reader3.stateJson(part)
+      val states = StateMessages { messages += it }
+      for (row in known) states.add(Reader3.Entry(row.kind, row.id, Json.parseToJsonElement(row.value), row.at, row.by))
+      states.close()
       messages += buildJsonObject {
         put("protocol", ReaderCore.READER_PROTOCOL); put("type", "manifest"); put("transferId", transferId); put("manifestId", manifestId)
         put("documentId", article.documentId); put("title", clip(article.title, ReaderCore.MAX_TITLE_LEN).ifBlank { "Untitled" })
@@ -162,7 +181,7 @@ class ArticleSender(
 
   /** Whether something could be sent right now. */
   suspend fun more(channelId: String): Boolean =
-    dao.peer(channelId)?.let { it.app && it.can(CAPABILITY) } == true && dao.nextArticle(channelId, unmetered()) != null
+    dao.peer(channelId)?.let { it.app && it.can(CAPABILITY) } == true && dao.nextArticle(channelId, library(channelId)) != null
 
   private fun random(bytes: Int) = Secp256k1.bytesToHex(ByteArray(bytes).also(SecureRandom()::nextBytes))
 
@@ -176,6 +195,10 @@ class ArticleSender(
     const val CHUNK_BYTES = 16 * 1024
     const val BATCH_BYTES = 400_000
     const val LIFETIME = 7L * 86400
+    /** How long an article from Chrome waits for the other phone to say that it has it too. */
+    const val SETTLE_MILLIS = 5 * 60_000L
+    const val MAX_UNDER_WAY = 40
+    const val MAX_WAITING = 400
     fun sliceRelays(relays: List<String>): List<String> = relays.take(3)
   }
 }

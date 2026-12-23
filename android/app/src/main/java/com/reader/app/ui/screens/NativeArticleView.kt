@@ -2,6 +2,7 @@ package com.reader.app.ui.screens
 
 import androidx.core.view.doOnPreDraw
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Region
@@ -41,6 +42,32 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
       pictures?.width = MeasureSpec.getSize(widthSpec) - totalPaddingLeft - totalPaddingRight
       super.onMeasure(widthSpec, heightSpec)
+    }
+    private var searched: CharSequence? = null
+    private var spans: List<Pair<PictureSpan, Int>> = emptyList()
+    override fun onDraw(canvas: Canvas) {
+      super.onDraw(canvas)
+      val frame = pictures ?: return
+      val layout = layout ?: return
+      if (searched !== text) {
+        val all = text as? Spanned
+        spans = all?.getSpans(0, all.length, PictureSpan::class.java)?.map { it to all.getSpanStart(it) }.orEmpty()
+        searched = text
+      }
+      if (spans.isEmpty()) return
+      val from = scrollY - totalPaddingTop
+      val shown = HashSet<String>()
+      canvas.save()
+      canvas.translate(totalPaddingLeft.toFloat(), totalPaddingTop.toFloat())
+      for ((span, start) in spans) {
+        val line = layout.getLineForOffset(start)
+        val top = layout.getLineTop(line)
+        if (top >= from + height || layout.getLineBottom(line) <= from) continue
+        shown += span.picture.src
+        span.paint(canvas, top)
+      }
+      canvas.restore()
+      frame.trim(shown)
     }
     override fun onSelectionChanged(start: Int, end: Int) {
       super.onSelectionChanged(start, end)
@@ -194,6 +221,14 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val target = pageTurnTarget(layout, body.scrollY - body.paddingTop, body.height, forward) + body.paddingTop
     body.scrollTo(0, target.coerceIn(0, maxScrollY()))
     onAtEnd(isAtEnd())
+  }
+
+  /** Where the picture stands whose line is at height [y] of the view. */
+  private fun pictureAt(y: Float): Int? {
+    val layout = body.layout ?: return null
+    val at = y.toInt() + body.scrollY - body.totalPaddingTop
+    if (at < 0 || at >= layout.height) return null
+    return layout.pictureStart(layout.getLineForVertical(at))
   }
 
   private fun stopFling() { fling.forceFinished(true); removeCallbacks(flingFrame) }
@@ -513,7 +548,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y }
         MotionEvent.ACTION_UP -> if (!tapStopsFling && actionMode == null && body.selectionStart == body.selectionEnd &&
           kotlin.math.abs(event.x - downX) < dp(8) && kotlin.math.abs(event.y - downY) < dp(8)) {
-          val at = body.getOffsetForPosition(event.x, event.y)
+          // A picture is one wide character: from its middle on, the nearest text position is the one after it.
+          val at = pictureAt(event.y) ?: body.getOffsetForPosition(event.x, event.y)
           val hits = markRanges.filter { it.id != "search-hit" && at >= it.start && at < it.end }.sortedByDescending { it.createdAt }
           val linkStyle = projection?.styles?.lastOrNull { (it.style == TextStyle.LINK || it.style == TextStyle.FOOTNOTE_REF) && at >= it.start && at < it.end }
           val link = linkStyle?.value
@@ -593,7 +629,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val saved = if (!changed) currentCursor() else initial
     documentId = id
     projection = value
-    pictures?.let { it.spacing = settings.lineHeightMultiplier(); it.monochrome = monochrome }
+    pictures?.let { it.spacing = settings.lineHeightMultiplier(); it.monochrome = monochrome; it.ground = background }
     body.textSize = settings.fontSizeSp
     body.setLineSpacing(0f, settings.lineHeightMultiplier())
     val font = when (settings.font) {
@@ -1204,19 +1240,25 @@ private class ArticleLink(private val target: String, private val underline: Boo
   }
 }
 
+private fun Layout.pictureStart(line: Int): Int? = (text as? Spanned)?.let { all ->
+  all.getSpans(getLineStart(line), getLineEnd(line), PictureSpan::class.java).firstOrNull()?.let(all::getSpanStart)?.takeIf { it >= getLineStart(line) }
+}
+
 /** Layout position of the new first line. [top] and the result count from the first line of the text. */
 internal fun pageTurnTarget(layout: Layout, top: Int, height: Int, forward: Boolean): Int {
   if (forward) {
     val bottom = top + height
     var line = layout.getLineForVertical(bottom)
     if (layout.getLineBottom(line) > bottom) line--
-    val next = layout.getLineTop(line.coerceAtLeast(0))
+    line = line.coerceAtLeast(0)
+    // A line of text is repeated, so that the eye finds its place. A picture that was whole is not shown twice.
+    val next = if (layout.getLineBottom(line) <= bottom && layout.pictureStart(line) != null) layout.getLineBottom(line) else layout.getLineTop(line)
     // A line taller than the screen: go on inside it.
     return if (next > top) next else top + height * 9 / 10
   }
   var first = layout.getLineForVertical(top.coerceAtLeast(0))
   if (layout.getLineTop(first) < top && first < layout.lineCount - 1) first++
-  val wanted = layout.getLineBottom(first) - height
+  val wanted = (if (layout.pictureStart(first) != null && layout.getLineTop(first) >= top) layout.getLineTop(first) else layout.getLineBottom(first)) - height
   if (wanted <= 0) return -height
   var line = layout.getLineForVertical(wanted)
   if (layout.getLineTop(line) < wanted) line++

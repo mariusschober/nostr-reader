@@ -250,7 +250,8 @@ function scopedAdapter(id: ProviderAdapter["id"], hosts: string[], routes: RegEx
         const samePath = (link: Element) => {
           try { return new URL((link as HTMLAnchorElement).href).pathname === path; } catch { return false; }
         };
-        return [...post.querySelectorAll("a[href]")].some(samePath);
+        // Its own address is on the date. A link in the words may lead anywhere, also from a reply to this post.
+        return [...post.querySelectorAll("a[href]")].some(link => !link.closest('[data-testid="tweetText"]') && samePath(link));
       });
     },
     findMountTarget: (response) => safeResponseRoot(response),

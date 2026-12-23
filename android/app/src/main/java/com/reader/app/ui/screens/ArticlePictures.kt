@@ -4,7 +4,6 @@ import android.graphics.*
 import android.text.TextPaint
 import android.text.TextUtils
 import android.text.style.ReplacementSpan
-import android.util.LruCache
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -47,20 +46,33 @@ class PictureFrame(val pictures: Map<String, ArticlePicture>, private val scope:
   var monochrome = false
   var changed: () -> Unit = {}
 
-  private val bitmaps = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).coerceAtMost(64L * 1024 * 1024).toInt()) {
-    override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
-  }
+  /** The page colour, which lies behind a picture that is transparent in places. */
+  internal var ground = Color.TRANSPARENT
+  private val limit = (Runtime.getRuntime().maxMemory() / 8).coerceAtMost(64L * 1024 * 1024)
+  /** The one used longest ago comes first. */
+  private val bitmaps = LinkedHashMap<String, Bitmap>(16, .75f, true)
   private val loading = HashSet<String>()
 
   /** The picture if it is at hand; otherwise it is loaded and [changed] called. Main thread. */
   internal fun bitmap(picture: ArticlePicture, target: Int): Bitmap? {
-    bitmaps.get(picture.src)?.let { return it }
+    bitmaps[picture.src]?.let { return it }
     if (loading.add(picture.src)) scope.launch {
       val loaded = withContext(Dispatchers.IO) { loadPicture(picture.file, target) }
-      if (loaded != null) { bitmaps.put(picture.src, loaded); loading -= picture.src; changed() }
+      if (loaded != null) { bitmaps[picture.src] = loaded; loading -= picture.src; changed() }
     }
     return null
   }
+
+  /** Let go of pictures beyond the limit, but never of one that is on screen. */
+  internal fun trim(onScreen: Set<String>) {
+    var held = bitmaps.values.sumOf { it.allocationByteCount.toLong() }
+    val all = bitmaps.entries.iterator()
+    while (held > limit && all.hasNext()) {
+      val (src, bitmap) = all.next()
+      if (src !in onScreen) { held -= bitmap.allocationByteCount; all.remove() }
+    }
+  }
+  internal fun held(): Int = bitmaps.size
 
   /** More pictures have arrived. */
   fun arrived() { loading.clear(); changed() }
@@ -77,8 +89,15 @@ internal fun loadPicture(file: File, target: Int): Bitmap? = runCatching {
   BitmapFactory.decodeFile(file.path, options)
 }.getOrNull()
 
+/**
+ * Keeps the room of a picture in the text and shows its description. The picture itself is painted by
+ * [paint] on every frame: a selectable text view records its text once and would never show a picture
+ * that is loaded later, and what it has recorded would keep every picture in memory.
+ */
 internal class PictureSpan(val picture: ArticlePicture, private val name: String, private val frame: PictureFrame, private val indent: Int) : ReplacementSpan() {
   private val margin = (6 * frame.density).roundToInt()
+
+  private var left = 0f
 
   internal fun column() = (frame.width - indent).coerceAtLeast(1)
   internal fun size(): Pair<Int, Int> {
@@ -98,16 +117,23 @@ internal class PictureSpan(val picture: ArticlePicture, private val name: String
   }
 
   override fun draw(canvas: Canvas, text: CharSequence?, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
-    val (width, height) = size()
-    val left = x + (column() - width) / 2f
-    val area = RectF(left, (top + margin).toFloat(), left + width, (top + margin + height).toFloat())
-    val bitmap = frame.bitmap(picture, width)
-    if (bitmap != null) { canvas.drawBitmap(bitmap, null, area, if (frame.monochrome) grey else plain); return }
+    left = x + (column() - size().first) / 2f
+    val area = area(top)
     // Room is kept, so that the text does not move when the picture arrives.
     val line = Paint(paint).apply { style = Paint.Style.STROKE; strokeWidth = frame.density; if (!frame.monochrome) alpha = 90 }
     canvas.drawRect(area, line)
     val words = TextPaint(paint).apply { textSize = paint.textSize * .75f; textAlign = Paint.Align.CENTER }
-    canvas.drawText(TextUtils.ellipsize(name.trim('[', ']'), words, width * .9f, TextUtils.TruncateAt.END).toString(), area.centerX(), area.centerY(), words)
+    canvas.drawText(TextUtils.ellipsize(name.trim('[', ']'), words, area.width() * .9f, TextUtils.TruncateAt.END).toString(), area.centerX(), area.centerY(), words)
+  }
+
+  private fun area(top: Int): RectF = size().let { (width, height) -> RectF(left, (top + margin).toFloat(), left + width, (top + margin + height).toFloat()) }
+
+  /** The picture over its description, once it is loaded. [top] is the top of its line. */
+  fun paint(canvas: Canvas, top: Int) {
+    val area = area(top)
+    val bitmap = frame.bitmap(picture, area.width().roundToInt()) ?: return
+    canvas.drawRect(RectF(area).apply { inset(-frame.density, -frame.density) }, Paint().apply { color = frame.ground })
+    canvas.drawBitmap(bitmap, null, area, if (frame.monochrome) grey else plain)
   }
 
   private companion object {

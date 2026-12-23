@@ -92,7 +92,8 @@ class LibrarySync(
           put("url", article.sourceUrl?.takeIf { it.length <= 2000 && (it.startsWith("https://") || it.startsWith("http://")) })
         }, article.createdAt)
         val place = places[id]
-        if (place == null) record(null, "place", id, JsonPrimitive(article.list), if (article.list == "inbox") article.createdAt else article.updatedAt)
+        // An article that has merely arrived is no decision, however late it came: any real one since it was saved wins.
+        if (place == null) record(null, "place", id, JsonPrimitive(article.list), if (article.list == "inbox") minOf(article.createdAt, article.capturedAt) else article.updatedAt)
         else if (place.applied && article.list != shownPlace(place)) record(place, "place", id, JsonPrimitive(article.list), article.updatedAt)
         val block = article.progressBlockId
         if (article.lastOpenedAt > 0 && block != null && block.length <= 40) {
@@ -149,9 +150,14 @@ class LibrarySync(
   suspend fun apply(entries: List<Reader3.Entry>, source: String) = db.withTransaction {
     collect()
     var seq = dao.lastSeq()
+    val phone = dao.peer(source)?.takeIf { it.app }?.device
     for (entry in entries) {
       if (entry.kind == "marks") continue
-      if (entry.kind == "article") dao.backdate(entry.id, entry.at, source)
+      if (entry.kind == "article") {
+        dao.backdate(entry.id, entry.at, source)
+        // It has the article itself, so it need not be sent there.
+        if (phone != null && entry.by == phone) { dao.addHeld(source, entry.id, clock()); dao.markHeld(source, entry.id, clock()) }
+      }
       if (entry.kind == "highlight" && entry.value !is JsonNull && decode(entry.value.toString())?.valid() != true) continue
       val old = dao.state(entry.kind, entry.id)
       if (old != null && !Reader3.isNewer(entry.at, entry.by, old.at, old.by)) continue
@@ -173,10 +179,22 @@ class LibrarySync(
   /** An article came from another phone, perhaps after what that phone said about it. */
   suspend fun arrived(documentId: String) { dao.state("article", documentId)?.let { dao.backdate(documentId, it.at) } }
 
-  /** An article sent once more is wanted in the Inbox, whatever another device did with it earlier. */
-  suspend fun sentAgain(documentId: String) {
-    dao.state("place", documentId)?.takeIf { !it.applied }?.let { dao.putState(it.copy(value = "\"inbox\"", at = maxOf(clock(), it.at + 1), by = device, seq = dao.lastSeq() + 1, source = null, applied = true)) }
+  /**
+   * An article from Chrome. Saved again after another device put it away, it is wanted in the Inbox;
+   * a message from before that, which took its time, changes nothing.
+   */
+  suspend fun sentAgain(documentId: String, savedAt: Long) {
+    dao.state("place", documentId)?.takeIf { !it.applied && it.at < savedAt }?.let {
+      dao.putState(it.copy(value = "\"inbox\"", at = savedAt, by = device, seq = dao.lastSeq() + 1, source = null, applied = true))
+    }
+    // The phone that told of it first would otherwise not learn that it is here as well, and send it.
+    dao.state("article", documentId)?.takeIf { it.source != null }?.let {
+      dao.putState(it.copy(at = it.at + 1, by = device, seq = dao.lastSeq() + 1, source = null, applied = true))
+    }
   }
+
+  /** Deleted by its reader. Only a new save brings it back, not another phone that still has it. */
+  suspend fun deleted(documentId: String): Boolean = dao.state("place", documentId)?.value == DELETED
 
   private suspend fun show(row: SyncStateEntity): Boolean = when (row.kind) {
     "place" -> db.documents().metadataById(row.id)?.let { doc ->

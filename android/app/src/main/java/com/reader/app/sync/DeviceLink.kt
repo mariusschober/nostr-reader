@@ -10,6 +10,24 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 
+/** What became of a message at one relay. */
+enum class Handover {
+  ACCEPTED,
+  /** The relay will never take this message, but perhaps the next one. */
+  REFUSED,
+  /** Not reached, or not willing at the moment. */
+  FAILED;
+
+  companion object {
+    private val lasting = Regex("^\\W*(invalid|blocked|restricted|pow)\\b|too (large|big|long)|max(imum)? .*(size|length)", RegexOption.IGNORE_CASE)
+    fun of(result: RelayClient.PublishResult): Handover = when {
+      result.accepted -> ACCEPTED
+      result.terminalState == RelayClient.PublishState.OK_FALSE && lasting.containsMatchIn(result.reasonPrefix.orEmpty()) -> REFUSED
+      else -> FAILED
+    }
+  }
+}
+
 /** The reader/3 half of a connection: introductions, changes to the library, announced pictures. */
 class DeviceLink(
   private val db: ReaderDb, val library: LibrarySync,
@@ -71,26 +89,17 @@ class DeviceLink(
     val since = if (peer.sentSeq == 0L) now - RECENT else 0
     val wanted = if (peer.app) APP_KINDS else BROWSER_KINDS
     var seq = peer.sentSeq
-    val message = mutableListOf<Reader3.Entry>()
-    var bytes = 0
-    suspend fun close() {
-      if (message.isNotEmpty()) say(channelId, "state", Reader3.stateJson(message), now)
-      message.clear(); bytes = 0
-    }
+    val messages = StateMessages { say(channelId, "state", it, now) }
     while (true) {
       val page = dao.changesAfter(seq, since, channelId, 200)
       for (row in page) {
         seq = row.seq
         if (row.kind !in wanted) continue
-        val entry = Reader3.Entry(row.kind, row.id, Json.parseToJsonElement(row.value), row.at, row.by)
-        val size = Reader3.entryJson(entry).toString().toByteArray(Charsets.UTF_8).size
-        if (message.size == Reader3.MAX_STATE_ENTRIES || message.isNotEmpty() && bytes + size > MESSAGE_BYTES) close()
-        message += entry
-        bytes += size
+        messages.add(Reader3.Entry(row.kind, row.id, Json.parseToJsonElement(row.value), row.at, row.by))
       }
       if (page.size < 200) break
     }
-    close()
+    messages.close()
     val last = maxOf(seq, dao.lastSeq())
     if (last != peer.sentSeq) dao.putPeer(peer.copy(sentSeq = last))
   }
@@ -99,16 +108,16 @@ class DeviceLink(
     dao.send(OutgoingEntity(channelId = channelId, topic = topic, payload = payload, createdAt = now / 1000, expiresAt = now / 1000 + OUTER_TTL_SECS))
 
   /**
-   * Hand the waiting messages to the relays. One is done when two relays hold it. Returns whether
-   * some are left.
+   * Hand the waiting messages to the relays. One is done when two relays hold it, or one if all the
+   * others refuse it. A message that every relay keeps refusing is given up. Returns whether some are left.
    */
   internal suspend fun dispatch(
     channel: ChannelEntity, key: ByteArray, relays: List<String>, check: suspend () -> Unit,
-    publish: suspend (String, NostrEvent, ByteArray) -> Boolean,
+    publish: suspend (String, NostrEvent, ByteArray) -> Handover,
   ): Boolean = sending.withLock {
     prepare(channel.channelId)
     val startedAt = clock()
-    // A relay that fails once is left alone until the next time.
+    // A relay that cannot be reached is left alone until the next time. One that refuses a message may take the next.
     val failed = java.util.Collections.synchronizedSet(HashSet<String>())
     val due = ArrayDeque<Long>()
     while (clock() - startedAt <= 45_000) {
@@ -129,15 +138,17 @@ class DeviceLink(
       val wrap = withContext(Dispatchers.Default) {
         if (slice) NostrCodec.parseEvent(message.payload) else NostrCodec.sealAndWrap(key, channel.trustedSenderPubkey, message.payload, expireSecs = left).second
       }
-      coroutineScope {
+      val answers = coroutineScope {
         targets.filterNot { it in accepted || it in failed }.map { url -> async(Dispatchers.IO) {
-          val ok = try { publish(url, wrap, key) } catch (error: CancellationException) { throw error } catch (_: Exception) { false }
-          if (!ok) failed += url
-          url.takeIf { ok }
-        } }.awaitAll().filterNotNullTo(accepted)
+          url to try { publish(url, wrap, key) } catch (error: CancellationException) { throw error } catch (_: Exception) { Handover.FAILED }
+        } }.awaitAll()
       }
+      for ((url, answer) in answers) when (answer) { Handover.ACCEPTED -> accepted += url; Handover.FAILED -> failed += url; Handover.REFUSED -> Unit }
+      val refused = answers.count { it.second == Handover.REFUSED }
       check()
-      if (accepted.size >= minOf(READER_RELAY_WRITE_QUORUM, targets.size)) dao.dropOutgoing(id)
+      if (accepted.size >= minOf(READER_RELAY_WRITE_QUORUM, targets.size) || accepted.isNotEmpty() && accepted.size + refused == targets.size) dao.dropOutgoing(id)
+      // Asked three times, minutes apart: the reason was not a passing one.
+      else if (refused == targets.size && message.attempts >= 2) articles.giveUp(message)
       else dao.outgoing(id)?.let { dao.updateOutgoing(it.copy(acceptedRelaysJson = Json.encodeToString(accepted.toList()))) }
       if (relays.size - failed.size + accepted.size < READER_RELAY_WRITE_QUORUM) break
     }
@@ -157,7 +168,6 @@ class DeviceLink(
     const val DAY = 86_400_000L
     const val SILENCE = 5 * DAY
     const val RECENT = 90 * DAY
-    const val MESSAGE_BYTES = 12_000
     val BROWSER_KINDS = setOf("article", "place", "progress", "marks")
     val APP_KINDS = setOf("article", "place", "progress", "label", "highlight")
   }

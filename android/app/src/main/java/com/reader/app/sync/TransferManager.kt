@@ -22,7 +22,8 @@ import java.nio.charset.CodingErrorAction
 import java.util.Base64
 
 data class StagingLimits(
-  val transfers: Int = 32,
+  /** Parts of many articles arrive mixed: messages carry a random time of the last two days. */
+  val transfers: Int = 1_000,
   val totalBytes: Long = 64L * 1024 * 1024,
   val transferBytes: Long = ReaderCore.MAX_COMPRESSED_BYTES.toLong(),
   val processedEvents: Int = 100_000,
@@ -57,6 +58,8 @@ class TransferManager(
     val expiresAt: Long,
     val compressedSha256: String = "",
     val chunkCount: Int = 0,
+    /** When the article was saved, in seconds; 0 if this message does not say. */
+    val capturedAt: Long = 0,
   )
 
   private val hex16 = Regex("^[0-9a-f]{32}$")
@@ -292,7 +295,7 @@ class TransferManager(
       // After the outcome is written down, which says who sent the article.
       if (link != null && historical == null && intake != null && intake.status != "rejected") {
         if (db.links().peer(channelId)?.app == true) link.library.arrived(intake.documentId)
-        else link.library.sentAgain(intake.documentId)
+        else if (intake.capturedAt > 0) link.library.sentAgain(intake.documentId, intake.capturedAt * 1000 + 999)
         link.library.applyWaiting()
       }
       activeGeneration()
@@ -356,7 +359,8 @@ class TransferManager(
   private suspend fun requireStagingCapacity(transferId: String, additionalBytes: Int = 0) {
     val chunks = db.chunks()
     if ((!chunks.hasStagedTransfer(transferId) && chunks.stagedTransferCount() >= limits.transfers) ||
-      chunks.stagedBytes() + additionalBytes > limits.totalBytes ||
+      // Adding up everything takes time. With this few pieces it cannot be too much.
+      chunks.stagedChunkCount() * MAX_CHUNK_BYTES + additionalBytes > limits.totalBytes && chunks.stagedBytes() + additionalBytes > limits.totalBytes ||
       chunks.transferBytes(transferId) + additionalBytes > limits.transferBytes) throw StagingCapacityException()
   }
 
@@ -468,8 +472,9 @@ class TransferManager(
         db.manifests().clearTransfer(transferId)
         returnToInbox(manifest)
       }
-      return Intake(transferId, documentId, manifestId, "duplicate", expiresAt, compressedSha256, chunkCount)
+      return Intake(transferId, documentId, manifestId, "duplicate", expiresAt, compressedSha256, chunkCount, capturedAt)
     }
+    deletedHere(manifest)?.let { return it }
     val chunks = db.chunks().forTransfer(transferId)
     return if (chunks.size == chunkCount) assemble(manifest, chunks.sortedBy { it.index }) else null
   }
@@ -496,7 +501,7 @@ class TransferManager(
     val data = requiredString(payload, "dataBase64", 200000)
     val decoded = runCatching { Base64.getDecoder().decode(data) }
       .getOrElse { throw IllegalArgumentException("invalid chunk base64") }
-    require(decoded.isNotEmpty() && decoded.size <= 64 * 1024) { "invalid chunk size" }
+    require(decoded.isNotEmpty() && decoded.size <= MAX_CHUNK_BYTES) { "invalid chunk size" }
     val chunk = ChunkEntity(
       transferId = transferId,
       index = index,
@@ -565,6 +570,16 @@ class TransferManager(
     return canonical
   }
 
+  /** Another phone still had an article that was deleted here. It gets its receipt, and nothing is stored. */
+  private suspend fun deletedHere(manifest: ManifestEntity): Intake? {
+    if (link?.library?.deleted(manifest.documentId) != true ||
+      !db.links().appOf(manifest.senderDevicePubkey, manifest.recipientChannelPubkey)) return null
+    db.chunks().clearTransfer(manifest.transferId)
+    db.manifests().clearTransfer(manifest.transferId)
+    return Intake(manifest.transferId, manifest.documentId, manifest.manifestId, "duplicate", manifest.expiresAt,
+      manifest.compressedSha256, manifest.chunkCount)
+  }
+
   private suspend fun assemble(manifest: ManifestEntity, chunks: List<ChunkEntity>): Intake {
     if (db.documents().exists(manifest.documentId)) {
       db.withTransaction {
@@ -573,8 +588,9 @@ class TransferManager(
         returnToInbox(manifest)
       }
       return Intake(manifest.transferId, manifest.documentId, manifest.manifestId, "duplicate", manifest.expiresAt,
-        manifest.compressedSha256, manifest.chunkCount)
+        manifest.compressedSha256, manifest.chunkCount, manifest.capturedAt)
     }
+    deletedHere(manifest)?.let { return it }
     val canonical = try { content(manifest, chunks) }
     catch (error: IllegalArgumentException) { throw BrokenTransferException(error.message ?: "broken transfer") }
     catch (_: java.nio.charset.CharacterCodingException) { throw BrokenTransferException("content is not UTF-8") }
@@ -607,7 +623,7 @@ class TransferManager(
       db.manifests().clearTransfer(manifest.transferId)
     }
     return Intake(manifest.transferId, manifest.documentId, manifest.manifestId, "stored", manifest.expiresAt,
-      manifest.compressedSha256, manifest.chunkCount)
+      manifest.compressedSha256, manifest.chunkCount, manifest.capturedAt)
   }
 
   /** Encrypted endpoint-bound ACK, emitted only after durable document presence. */
@@ -660,6 +676,7 @@ class TransferManager(
   }
 
   internal companion object {
+    private const val MAX_CHUNK_BYTES = 64L * 1024
     val SOURCE_TYPES = setOf(
       "web", "chatgpt", "claude", "gemini", "perplexity", "notebook", "grok", "substack", "x", "selection",
       "android-share", "android-process-text", "file", "mac-share", "mac-quick-action",

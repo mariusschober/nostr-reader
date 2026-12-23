@@ -1,6 +1,7 @@
 package com.reader.app.nostr
 
 import android.util.Log
+import com.reader.app.BuildConfig
 import com.reader.app.core.ReaderCore
 import kotlinx.serialization.json.*
 import okhttp3.*
@@ -230,6 +231,9 @@ object NostrCodec {
 /** Minimal relay client over OkHttp WebSocket: publish w/ OK, subscribe window. */
 class ReceiveBudgetException(message: String) : java.io.IOException(message)
 
+/** The time was up before the relay had sent everything. What came until then is valid. */
+class PartialAnswerException(val events: List<NostrEvent>) : java.io.IOException("subscription coverage unconfirmed")
+
 class RelayClient internal constructor(private val http: OkHttpClient) {
   constructor() : this(sharedHttp)
 
@@ -431,7 +435,8 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
       val retained = synchronized(trace) {
         if (trace.size < 128 || becameTerminal) { trace.add(point); true } else false
       }
-      if (retained) Log.i(
+      // The system log can be read out of bug reports. Which relay holds which message is for debug builds only.
+      if (retained && BuildConfig.DEBUG) Log.i(
         "NostrReaderRelay",
         "relay=$relay eventId=${event.id} state=${recordedState.name} monotonicMs=${point.monotonicMillis}" +
           (safeDetail?.let { " detail=$it" } ?: ""),
@@ -716,8 +721,13 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     })
     try {
       latch.await(collectSecs, TimeUnit.SECONDS)
-      failure.get()?.let { if (it.contains("budget")) throw ReceiveBudgetException(it) else throw java.io.IOException(it) }
-      if (!eose.get()) throw java.io.IOException("subscription coverage unconfirmed")
+      failure.get()?.let { if (it.contains("budget")) throw ReceiveBudgetException(it) else {
+        // The connection broke in the middle of the answer.
+        val received = synchronized(out) { out.toList() }
+        if (it in BROKEN && received.isNotEmpty()) throw PartialAnswerException(received)
+        throw java.io.IOException(it)
+      } }
+      if (!eose.get()) throw PartialAnswerException(synchronized(out) { out.toList() })
       return synchronized(out) { out.toList() }
     } finally {
       ws.send("[\"CLOSE\",\"$subId\"]")
@@ -726,8 +736,10 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     }
   }
 
-  /** Only a connection that stays open needs to notice that the other side is gone. */
-  private val streaming by lazy { http.newBuilder().pingInterval(60, TimeUnit.SECONDS).build() }
+  private val BROKEN = setOf("subscription transport failed", "subscription connection closed")
+
+  /** Only a connection that stays open needs to notice that the other side is gone. Many proxies close after 60 silent seconds. */
+  private val streaming by lazy { http.newBuilder().pingInterval(45, TimeUnit.SECONDS).build() }
 
   /**
    * Persistent live foreground subscription. Suspends until cancelled or relay closes. Asks for one

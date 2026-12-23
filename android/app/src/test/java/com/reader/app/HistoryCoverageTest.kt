@@ -37,6 +37,48 @@ class HistoryCoverageTest {
     assertEquals(start, saved)
   }
 
+  private fun event(at: Long) = com.reader.app.nostr.NostrEvent("", "", at, 1059, emptyList(), "", "")
+
+  @Test fun aSlowConnectionUsesWhatArrived() = runTest {
+    val stored = (1L..200L).map { event(it) }.sortedByDescending { it.createdAt }
+    val got = mutableListOf<Long>()
+    val limits = mutableListOf<Int>()
+    val end = scanHistory(HistoryCoverage.start(0, 300), createdAt = com.reader.app.nostr.NostrEvent::createdAt, query = { w ->
+      limits += w.limit
+      val page = stored.filter { it.createdAt in w.since..w.until }.take(w.limit)
+      if (page.size > 45) throw com.reader.app.nostr.PartialAnswerException(page.take(45))
+      page
+    }, consume = { got += it.createdAt }, checkpoint = {})
+    assertTrue(end.pending.isEmpty() && end.incomplete.isEmpty())
+    assertEquals((1L..200L).toSet(), got.toSet())
+    assertEquals(listOf(256, 45), limits.distinct())
+    // Nothing at all is a failure; the wrong order proves nothing about what is missing, but is kept.
+    try {
+      scanHistory<com.reader.app.nostr.NostrEvent>(HistoryCoverage.start(0, 300), createdAt = { it.createdAt }, query = { throw com.reader.app.nostr.PartialAnswerException(emptyList()) }, consume = {}, checkpoint = {})
+      fail("a silent relay must count as failed")
+    } catch (_: java.io.IOException) { }
+    got.clear()
+    val part = scanHistory(HistoryCoverage.start(0, 300), budget = 1, createdAt = com.reader.app.nostr.NostrEvent::createdAt,
+      query = { throw com.reader.app.nostr.PartialAnswerException(listOf(event(5), event(9))) }, consume = { got += it.createdAt }, checkpoint = {})
+    assertEquals(listOf(5L, 9L), got)
+    assertEquals(listOf(HistoryWindow(0, 300, 64)), part.pending)
+  }
+
+  @Test fun aMessageWithoutRoomIsReadAgainNextTime() = runTest {
+    val sent = (0L until 30L).map { now - it * 6 * 3_600 }
+    var room = 10
+    val got = mutableSetOf<Long>()
+    suspend fun read(state: HistoryCoverage) = scanHistory(state, createdAt = { it }, query = { w -> sent.filter { it in w.since..w.until }.take(w.limit) },
+      consume = { if (it !in got) { if (got.size == room) throw StagingCapacityException(); got += it } }, checkpoint = {})
+    val first = read(HistoryCoverage.plan(null, now))
+    assertEquals(sent.last(), first.skippedSince)
+    assertTrue(first.pending.isEmpty())
+    room = 100
+    val second = read(HistoryCoverage.plan(first, now + 60))
+    assertEquals(sent.toSet(), got)
+    assertNull(second.skippedSince)
+  }
+
   private val day = 86_400L
   private val now = 100 * day
 

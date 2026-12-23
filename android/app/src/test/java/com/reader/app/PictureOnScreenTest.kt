@@ -1,0 +1,133 @@
+package com.reader.app
+
+import android.app.Activity
+import android.graphics.*
+import android.os.Looper
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import com.reader.app.core.ArticleParser
+import com.reader.app.core.RenderedText
+import com.reader.app.cursor.SemanticCursor
+import com.reader.app.nostr.Reader3
+import com.reader.app.prefs.ReaderSettings
+import com.reader.app.ui.screens.*
+import kotlinx.coroutines.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * Draws the article the way a phone does, into a display list. A selectable text view keeps the text
+ * it has drawn there, which a drawing in software does not show.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = LocalReaderApp::class, sdk = [34], qualifiers = "w400dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class PictureOnScreenTest {
+  private val scope = CoroutineScope(Dispatchers.Main + Job())
+  private val width = 800
+  private val height = 1400
+  private lateinit var frame: PictureFrame
+  private lateinit var view: NativeArticleView
+  private lateinit var body: TextView
+
+  @After fun stop() = scope.cancel()
+
+  private fun show(text: String, pictures: Map<String, Bitmap>) {
+    val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    val files = pictures.entries.associate { (url, bitmap) ->
+      val key = Reader3.pictureKey(url)
+      val file = File(activity.cacheDir, "$key.png").also { FileOutputStream(it).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) } }
+      key to ArticlePicture(key, bitmap.width, bitmap.height, file)
+    }
+    val value = RenderedText.project(ArticleParser.parseWithSources(text))
+    frame = PictureFrame(files, scope, 2f, 1200)
+    view = NativeArticleView(activity)
+    activity.setContentView(view, ViewGroup.LayoutParams(-1, -1))
+    view.pictures = frame
+    view.display("d", value, nativeArticleText(value, 2f, frame), ReaderSettings(), Color.BLACK, Color.WHITE, 10, SemanticCursor.start("d"))
+    view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+    view.layout(0, 0, width, height)
+    body = (0 until view.childCount).map(view::getChildAt).first { it is TextView && it.text.isNotEmpty() } as TextView
+    // Robolectric draws in software. The text view only asks whether the window has a renderer.
+    val info = View::class.java.getDeclaredField("mAttachInfo").apply { isAccessible = true }.get(body)!!
+    val field = info.javaClass.getDeclaredField("mThreadedRenderer").apply { isAccessible = true }
+    if (field.get(info) == null) {
+      val made = Class.forName("android.view.ThreadedRenderer").declaredConstructors.first().apply { isAccessible = true }
+      field.set(info, made.newInstance(*made.parameterTypes.map { when (it) { android.content.Context::class.java -> activity; Boolean::class.javaPrimitiveType -> false; else -> "t" } }.toTypedArray()))
+    }
+  }
+
+  private fun drawn(): Bitmap {
+    val node = RenderNode("page").apply { setPosition(0, 0, this@PictureOnScreenTest.width, this@PictureOnScreenTest.height) }
+    val canvas = node.beginRecording(width, height)
+    canvas.translate(0f, -body.scrollY.toFloat())
+    body.draw(canvas)
+    node.endRecording()
+    val reader = android.media.ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 1)
+    val renderer = HardwareRenderer().apply { setSurface(reader.surface); setContentRoot(node); isOpaque = false }
+    renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+    return reader.acquireNextImage().use { image ->
+      val plane = image.planes.first()
+      Bitmap.createBitmap(plane.rowStride / 4, height, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(plane.buffer) }
+    }
+  }
+  private fun count(color: Int): Int = drawn().let { shot -> (0 until height step 4).sumOf { y -> (0 until width step 4).count { x -> shot.getPixel(x, y) == color } } }
+  private fun load() = repeat(20) { Thread.sleep(20); shadowOf(Looper.getMainLooper()).idle() }
+  private fun plain(color: Int, w: Int = 400, h: Int = 300) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+
+  @Test fun aPictureAppearsOnceItIsLoaded() {
+    show("Before\n\n![A cat](https://e.org/cat.png)\n\nAfter the picture.", mapOf("https://e.org/cat.png" to plain(Color.RED)))
+    assertEquals(0, count(Color.RED))
+    load()
+    assertTrue("the picture is on screen", count(Color.RED) > 5_000)
+  }
+
+  @Test fun bothHalvesOfAPictureTakeATap() {
+    show("Before\n\n![A cat](https://e.org/cat.png)\n\nAfter the picture.", mapOf("https://e.org/cat.png" to plain(Color.RED)))
+    load(); count(Color.RED)
+    var opened = 0; var taps = 0
+    view.onPicture = { opened++ }; view.onTap = { taps++ }
+    val start = body.text.indexOf("[A cat]")
+    val line = body.layout.getLineForOffset(start)
+    val y = (body.layout.getLineTop(line) + body.layout.getLineBottom(line)) / 2f + body.totalPaddingTop
+    // Far enough apart not to be a double tap.
+    var time = 0L
+    fun tap(x: Float, y: Float) {
+      time += 2_000
+      for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) MotionEvent.obtain(time, time + 10, action, x, y, 0).let { body.dispatchTouchEvent(it); it.recycle() }
+      shadowOf(Looper.getMainLooper()).idle()
+    }
+    for (part in listOf(.2f, .45f, .55f, .8f)) tap(body.width * part, y)
+    assertEquals(4, opened)
+    assertEquals(0, taps)
+    tap(body.width * .5f, body.totalPaddingTop + 5f)
+    assertEquals(4 to 1, opened to taps)
+  }
+
+  @Test fun manyPicturesDoNotStayInMemory() {
+    val urls = (1..40).map { "https://e.org/$it.png" }
+    val large = plain(Color.RED, 760, 1100)
+    show(urls.joinToString("\n\n") { "![P]($it)" }, urls.associateWith { large })
+    val limit = (Runtime.getRuntime().maxMemory() / 8).coerceAtMost(64L * 1024 * 1024) / (760 * 1100 * 4)
+    for (url in urls.indices) {
+      val at = Regex("\\[P]").findAll(body.text).elementAt(url).range.first
+      body.scrollTo(0, body.layout.getLineTop(body.layout.getLineForOffset(at)))
+      drawn(); load()
+      assertTrue("picture ${url + 1}", count(Color.RED) > 5_000)
+    }
+    assertTrue("${frame.held()} held, $limit allowed", frame.held() <= limit + 2)
+  }
+}

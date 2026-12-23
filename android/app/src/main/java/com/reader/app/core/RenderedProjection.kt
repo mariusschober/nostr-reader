@@ -31,6 +31,8 @@ data class RenderedProjection(
   private val byId = blocks.associateBy { it.id }
   val graphemes by lazy(LazyThreadSafetyMode.NONE) { Graphemes(text) }
 
+  fun block(id: String): ProjectedBlock? = byId[id]
+
   fun offset(blockId: String?, localOffset: Int): Int {
     var block = byId[blockId]
     if (block == null) sourceRanges[blockId]?.let { range ->

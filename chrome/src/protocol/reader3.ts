@@ -119,7 +119,7 @@ function validValue(kind: string, id: string, value: unknown): boolean {
       return whole(progress["share"], 0, 1000) && text(progress["block"], 40) && whole(progress["offset"], 0, 1 << 26);
     }
     case "marks": return document && whole(value, 0, 100_000);
-    case "label": return /^[0-9a-f]{64}\/[^/].{0,49}$/su.test(id) && (value === null || (text(value, 50) && value.length > 0));
+    case "label": return /^[0-9a-f]{64}\/.{1,50}$/su.test(id) && (value === null || (text(value, 50) && value.length > 0));
     case "highlight": return matches(id, /^[0-9a-zA-Z-]{8,64}$/) && (value === null || (typeof value === "object" && !Array.isArray(value)));
     default: return false;
   }

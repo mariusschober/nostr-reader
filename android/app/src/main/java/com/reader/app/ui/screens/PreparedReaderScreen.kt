@@ -49,7 +49,6 @@ import com.reader.app.ui.ReaderSearchField
 import com.reader.app.ReaderApp
 import com.reader.app.core.RenderedProjection
 import com.reader.app.core.ArticleParser
-import com.reader.app.core.RENDERED_PROJECTION_VERSION
 import com.reader.app.cursor.SemanticCursor
 import com.reader.app.data.*
 import com.reader.app.prefs.ReaderSettings
@@ -374,7 +373,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
       val ready = app.articles.section(id, part)
       val quote = highlightId?.let { db.highlights().byId(it) }?.takeIf { it.documentId == id }
       if (quote != null && displayRequest == 0 && ready.index.sectionFor(quote.startBlockId) == part) {
-        val range = withContext(Dispatchers.Default) { HighlightAnchors.resolve(quote, ready.projection) }
+        val range = withContext(Dispatchers.Default) { HighlightAnchors.shown(quote, ready.projection) ?: HighlightAnchors.resolve(quote, ready.projection) }
         if (range != null) initial = ready.projection.cursor(id, range.first)
         else {
           initial = SemanticCursor.start(id)
@@ -867,14 +866,14 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
           } }) { Text("Next part") }
         }
         val nativeMarks = remember(marks, ready, dark, monochrome, at, atEnd, matchTint, jumpMatch) {
-          val blocks = ready.projection.blocks.mapTo(hashSetOf()) { it.id }
           buildList {
-            addAll(marks.filter { it.projectionVersion == RENDERED_PROJECTION_VERSION && it.startBlockId in blocks && it.endBlockId in blocks }.map {
+            addAll(marks.mapNotNull {
+              val range = HighlightAnchors.shown(it, ready.projection) ?: return@mapNotNull null
               val pres = highlightPresentation(it.color, monochrome, dark)
               val edge = if (monochrome) when (pres.edge) {
                 MonoEdge.SOLID -> "solid"; MonoEdge.DOUBLE -> "double"; MonoEdge.DASHED -> "dashed"; MonoEdge.DOTTED -> "dotted"
               } else "none"
-              NativeMark(it.id, ready.projection.offset(it.startBlockId, it.startOffset), ready.projection.offset(it.endBlockId, it.endOffset),
+              NativeMark(it.id, range.first, range.last + 1,
                 it.createdAt, pres.fill.toArgb(), pres.text.toArgb(), edge)
             })
             jumpMatch?.takeIf { it.part == part && it.end != null }?.let { match ->

@@ -4,6 +4,10 @@ import { resolve } from "node:path";
 
 const copyExtensionAssets = () => ({
   name: "copy-extension-assets",
+  generateBundle(_options: unknown, bundle: Record<string, unknown>) {
+    // The encoder is loaded from the fixed name below; the bundler would add the same 3.5 MB once more.
+    for (const name of Object.keys(bundle)) if (/avif_enc-[^/]*\.wasm$/.test(name)) delete bundle[name];
+  },
   async closeBundle() {
     const output = resolve(import.meta.dirname, process.env.READER_DIST ?? "dist");
     await copyFile(resolve(import.meta.dirname, "manifest.json"), resolve(output, "manifest.json"));

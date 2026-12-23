@@ -307,7 +307,9 @@ never waits for its pictures.
 `(kind, id)` the change with the later `at` counts, and of two at the same
 millisecond the one from the greater device id, so all devices that have heard
 the same changes agree in whatever order they came. A device that changes
-something it has heard of uses a time later than the one it replaces.
+something it has heard of uses a time later than the one it replaces. An article
+that has merely arrived is no decision: its `place` carries the time it was
+saved, however late it came.
 
 | Kind | Id | Value |
 |---|---|---|
@@ -331,7 +333,10 @@ key made for this connection. To a peer with `articles-1` a phone sends the
 articles saved after the connection was made, and its earlier library when the
 reader asks for it, as `reader/2` manifests and chunks, and receives the same
 receipts Chrome does. An article from a phone does not return to the Inbox of a
-phone that has it already.
+phone that has it already, and one that was deleted there is not stored again;
+its receipt says `duplicate`. An `article` entry made by the other phone itself
+says that it has the article, so it is not sent there. At most 40 articles of an
+earlier library are under way without a receipt.
 
 ## Retry and recovery
 

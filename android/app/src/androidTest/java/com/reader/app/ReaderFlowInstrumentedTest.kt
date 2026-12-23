@@ -522,7 +522,7 @@ class ReaderFlowInstrumentedTest {
           SystemClock.sleep(20)
         }
         event(MotionEvent.ACTION_UP, settingsX, settingsScreen.heightPixels * .25f, settingsDown)
-        waitFor("versioned settings") { node("Version 0.9.0-beta.1") != null }
+        waitFor("versioned settings") { node("Version 0.9.0-beta.2") != null }
         screenshot("reader-settings-dark-beta")
       }
     } finally {

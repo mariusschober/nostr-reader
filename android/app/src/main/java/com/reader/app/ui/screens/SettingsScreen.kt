@@ -91,6 +91,8 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
         }
         if (peer?.app == true) {
           val waiting by remember(channel.channelId) { links.observeWaitingArticles(channel.channelId) }.collectAsState(0)
+          val refused by remember(channel.channelId) { links.observeRefusedArticles(channel.channelId) }.collectAsState(0)
+          if (refused > 0) Text(if (refused == 1) "One article could not be sent there." else "$refused articles could not be sent there.", color = c.secondary)
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (waiting > 0) "$waiting articles still to send" else "New articles go there by themselves.", color = c.secondary, modifier = Modifier.weight(1f))
             TextButton(onClick = { onSendLibrary(channel.channelId) }) { Text("Send my library") }

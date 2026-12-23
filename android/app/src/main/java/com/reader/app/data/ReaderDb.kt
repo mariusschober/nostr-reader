@@ -402,6 +402,8 @@ interface ChunkDao {
   @Query("SELECT COUNT(*) FROM (SELECT transferId FROM incoming_chunks UNION SELECT transferId FROM incoming_manifests)")
   suspend fun stagedTransferCount(): Int
 
+  @Query("SELECT COUNT(*) FROM incoming_chunks") suspend fun stagedChunkCount(): Int
+
   @Query("SELECT EXISTS(SELECT 1 FROM incoming_chunks WHERE transferId = :id UNION SELECT 1 FROM incoming_manifests WHERE transferId = :id)")
   suspend fun hasStagedTransfer(id: String): Boolean
 

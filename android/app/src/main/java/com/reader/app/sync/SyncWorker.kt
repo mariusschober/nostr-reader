@@ -135,6 +135,7 @@ class ReaderSyncSession(private val applicationContext: Context) {
       var ackRetryNeeded = false
       var receiveFailed = false
       var coverageIncomplete = false
+      var receivedArticle = false
       for (ch in channels) {
         val seckey = openActiveChannelKeyOrRevoke(db, keys, ch)
         if (seckey == null) {
@@ -158,7 +159,7 @@ class ReaderSyncSession(private val applicationContext: Context) {
               }
             }
             ackSignals.trySend(Unit) // resume intents from a previous process
-            val scanner = RelayScanner(db, relays, tm, ch, seckey, lease) { ackSignals.trySend(Unit) }
+            val scanner = RelayScanner(db, relays, tm, ch, seckey, lease) { receivedArticle = true; ackSignals.trySend(Unit) }
             val result = scanRelays(relayList, reach, scanner::coverage, { db.syncHealth().lastStagedAt() }, scan = scanner::scan)
             healthyConnections += result.read
             failedConnections += result.failed
@@ -167,13 +168,16 @@ class ReaderSyncSession(private val applicationContext: Context) {
             ackSignals.close()
             acknowledger.join()
             // After reading: what this phone has to say already takes the news into account.
-            if (app.link.dispatch(ch, seckey, relayList, { lease.check(db) }, relays::accepts)) ackRetryNeeded = true
+            if (app.link.dispatch(ch, seckey, relayList, { lease.check(db) }, relays::handOver)) ackRetryNeeded = true
           } finally { lease.close() }
         }
       }
       if (PictureStore.allowed(applicationContext)) app.pictures.fetchDue()
       // An article that came through one connection goes on through the others.
-      if (channels.size > 1 && channels.any { db.links().peer(it.channelId)?.app == true } && tellDevices(app)) ackRetryNeeded = true
+      if (channels.size > 1 && channels.any { db.links().peer(it.channelId)?.app == true }) {
+        if (tellDevices(app)) ackRetryNeeded = true
+        if (receivedArticle) TellDevicesWorker.scheduleSettled(applicationContext)
+      }
       // Incomplete history coverage (budget-limited, not failed) is health
       // info, not a transport failure: it resumes on the next periodic run
       // without busy-looping retry. Only transport/ACK failures retry now.
@@ -228,7 +232,7 @@ class ReaderSyncSession(private val applicationContext: Context) {
                   val heard = Channel<Unit>(Channel.CONFLATED)
                   launch(Dispatchers.IO) {
                     for (signal in heard) {
-                      runCatching { app.link.dispatch(ch, seckey, relayList, { lease.check(db) }, relays::accepts) }
+                      runCatching { app.link.dispatch(ch, seckey, relayList, { lease.check(db) }, relays::handOver) }
                       runCatching { if (PictureStore.allowed(applicationContext)) app.pictures.fetchDue() }
                     }
                   }.invokeOnCompletion { heard.cancel() }
@@ -243,7 +247,7 @@ class ReaderSyncSession(private val applicationContext: Context) {
                         val intake = tm.ingestForSync(ev, ch.channelId, ch.trustedSenderPubkey, seckey, { heard.trySend(Unit) }) { lease.check(db) }
                         if (intake != null) {
                           ackSignals.trySend(Unit)
-                          if (channels.size > 1) TellDevicesWorker.schedule(applicationContext)
+                          if (channels.size > 1) { TellDevicesWorker.schedule(applicationContext); TellDevicesWorker.scheduleSettled(applicationContext) }
                         }
                       } catch (error: CancellationException) { throw error }
                       catch (_: Exception) { }
@@ -327,7 +331,8 @@ private class RelayScanner(
       }
     },
     consume = { event ->
-      // A refused message counts as read. Storage failure or cancellation leaves the page unread.
+      // A refused message counts as read. Storage failure or cancellation leaves the page unread;
+      // a message there is no room for is passed over.
       try {
         if (manager.ingestForSync(event, channel.channelId, channel.trustedSenderPubkey, seckey) { lease.check(db) } != null) onReceipt()
       } catch (error: CancellationException) { throw error }
@@ -369,7 +374,7 @@ internal suspend fun scanRelays(
     } }.awaitAll().forEach { state ->
       if (state == null) failed++ else {
         read++
-        if (state.pending.isNotEmpty() || state.incomplete.isNotEmpty()) incomplete = true
+        if (state.pending.isNotEmpty() || state.incomplete.isNotEmpty() || state.skippedSince != null) incomplete = true
       }
     }
   }
@@ -395,14 +400,14 @@ internal suspend fun tellDevices(app: com.reader.app.ReaderApp): Boolean {
     val relays = runCatching { validatedChannelRelays(channel, key) }.getOrNull() ?: continue
     coroutineScope {
       val lease = ChannelLease.acquire(channel, kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!)
-      try { if (app.link.dispatch(channel, key, relays, { lease.check(db) }, app.relayClient::accepts)) waiting = true } finally { lease.close() }
+      try { if (app.link.dispatch(channel, key, relays, { lease.check(db) }, app.relayClient::handOver)) waiting = true } finally { lease.close() }
     }
   }
   return waiting
 }
 
-private suspend fun RelayClient.accepts(url: String, event: NostrEvent, key: ByteArray): Boolean =
-  runInterruptible(Dispatchers.IO) { publishDetailed(url, event, 10, key) }.accepted
+private suspend fun RelayClient.handOver(url: String, event: NostrEvent, key: ByteArray): Handover =
+  Handover.of(runInterruptible(Dispatchers.IO) { publishDetailed(url, event, 10, key) })
 
 /** Runs shortly after the reader leaves the app. */
 class TellDevicesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
@@ -412,8 +417,12 @@ class TellDevicesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
   }
 
   companion object {
-    fun schedule(ctx: Context) = WorkManager.getInstance(ctx).enqueueUniqueWork("reader-tell", ExistingWorkPolicy.REPLACE,
-      OneTimeWorkRequestBuilder<TellDevicesWorker>().setInitialDelay(20, TimeUnit.SECONDS)
+    fun schedule(ctx: Context) = enqueue(ctx, "reader-tell", 20)
+    /** Once more when an article from Chrome may go on to another phone. */
+    fun scheduleSettled(ctx: Context) = enqueue(ctx, "reader-tell-settled", ArticleSender.SETTLE_MILLIS / 1000 + 30)
+
+    private fun enqueue(ctx: Context, name: String, seconds: Long) = WorkManager.getInstance(ctx).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE,
+      OneTimeWorkRequestBuilder<TellDevicesWorker>().setInitialDelay(seconds, TimeUnit.SECONDS)
         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
   }
 }
@@ -422,9 +431,19 @@ class TellDevicesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
 class SendLibraryWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
   override suspend fun doWork(): Result {
     val until = System.currentTimeMillis() + 8 * 60_000
+    val links = ReaderDb.get(applicationContext).links()
+    var silent = 0
     while (System.currentTimeMillis() < until) {
       val waiting = try { tellDevices(applicationContext as com.reader.app.ReaderApp) } catch (error: CancellationException) { throw error } catch (_: Exception) { true }
-      if (!waiting) return Result.success()
+      if (!waiting) {
+        val left = links.waitingLibrary()
+        if (left == 0 || silent == 3) return Result.success()
+        // The rest waits for receipts. If the other phone is off, the regular checks go on with it.
+        kotlinx.coroutines.delay(40_000)
+        ReaderSyncSession(applicationContext).runOnce(SyncReach.ROTATING)
+        if (links.waitingLibrary() == left) silent++ else silent = 0
+        continue
+      }
       // Relays take a limited number of messages a minute from one address.
       kotlinx.coroutines.delay(20_000)
     }

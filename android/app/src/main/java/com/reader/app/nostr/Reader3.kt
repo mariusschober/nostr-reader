@@ -9,6 +9,25 @@ import kotlinx.serialization.json.*
  * Seal, wrap and sender check are those of reader/2. Nobody sends any of this but `hello` to a
  * device that has not said hello itself, so an older version never has to understand it.
  */
+/** Puts changes into as few messages as relays take: a limited number of entries and of bytes in each. */
+internal class StateMessages(private val say: suspend (String) -> Unit) {
+  private val entries = mutableListOf<Reader3.Entry>()
+  private var bytes = 0
+
+  suspend fun add(entry: Reader3.Entry) {
+    val size = Reader3.entryJson(entry).toString().toByteArray(Charsets.UTF_8).size
+    if (entries.size == Reader3.MAX_STATE_ENTRIES || entries.isNotEmpty() && bytes + size > MESSAGE_BYTES) close()
+    entries += entry
+    bytes += size
+  }
+  suspend fun close() {
+    if (entries.isNotEmpty()) say(Reader3.stateJson(entries))
+    entries.clear(); bytes = 0
+  }
+
+  private companion object { const val MESSAGE_BYTES = 12_000 }
+}
+
 object Reader3 {
   const val PROTOCOL = "reader/3"
   const val PICTURES_MIME = "application/x-reader-pictures"
@@ -31,7 +50,7 @@ object Reader3 {
   private val nonce = Regex("[0-9a-f]{24}")
   private val device = Regex("[0-9a-f]{16}")
   private val capability = Regex("[a-z][a-z0-9-]{0,31}")
-  private val labelId = Regex("[0-9a-f]{64}/[^/].{0,49}", RegexOption.DOT_MATCHES_ALL)
+  private val labelId = Regex("[0-9a-f]{64}/.{1,50}", RegexOption.DOT_MATCHES_ALL)
   private val highlightId = Regex("[0-9a-zA-Z-]{8,64}")
   private val webAddress = Regex("https?://.*", RegexOption.DOT_MATCHES_ALL)
   private const val YEAR_2020 = 1_577_836_800_000L

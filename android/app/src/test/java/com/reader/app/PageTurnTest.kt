@@ -33,6 +33,22 @@ class PageTurnTest {
     assertTrue(pages > 5)
   }
 
+  @Test fun aWholePictureIsNotRepeated() {
+    val words = android.text.SpannableString("$text\n[A cat]\n$text")
+    val at = words.indexOf("[A cat]")
+    val frame = com.reader.app.ui.screens.PictureFrame(emptyMap(), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined), 2f, 1200).apply { width = 600; spacing = 1.5f }
+    words.setSpan(com.reader.app.ui.screens.PictureSpan(com.reader.app.ui.screens.ArticlePicture("a", 600, 500, java.io.File("/nowhere")), "[A cat]", frame, 0), at, at + 7, 33)
+    val layout = StaticLayout.Builder.obtain(words, 0, words.length, TextPaint().apply { textSize = 40f }, 600).setLineSpacing(0f, 1.5f).build()
+    val line = layout.getLineForOffset(at)
+    val height = 900
+    // The picture is the last whole line of this page.
+    val top = layout.getLineBottom(line) - height + 10
+    assertEquals(layout.getLineBottom(line), pageTurnTarget(layout, top, height, true))
+    // And backwards from a page that begins with it.
+    val back = pageTurnTarget(layout, layout.getLineTop(line), height, false)
+    assertTrue(back + height in layout.getLineTop(line)..layout.getLineTop(line) + 60)
+  }
+
   @Test fun backLeadsToTheSamePages() {
     val height = 900
     val first = pageTurnTarget(layout, 0, height, true)

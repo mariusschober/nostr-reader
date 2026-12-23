@@ -13,8 +13,8 @@ android {
     applicationId = "com.reader.app"
     minSdk = 26
     targetSdk = 35
-    versionCode = 2
-    versionName = "0.9.0-beta.1"
+    versionCode = 3
+    versionName = "0.9.0-beta.2"
     testInstrumentationRunner = "com.reader.app.QaTestRunner"
   }
   buildTypes {
@@ -38,7 +38,7 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
   kotlinOptions { jvmTarget = "17" }
-  buildFeatures { compose = true }
+  buildFeatures { compose = true; buildConfig = true }
   testOptions {
     unitTests.isReturnDefaultValues = true
     unitTests.isIncludeAndroidResources = true

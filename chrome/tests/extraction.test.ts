@@ -150,6 +150,17 @@ describe("post titles", () => {
   });
 });
 
+describe("a post on X", () => {
+  it("is the one whose address is open, not a reply that links back to it", async () => {
+    const { xAdapter } = await import("../src/providers/adapters.js");
+    const post = (name: string, id: number, words: string) => `<article data-testid="tweet"><a href="/${name}/status/${id}"><time>1 h</time></a>
+      <div data-testid="tweetText">${words}</div></article>`;
+    const { document } = new JSDOM(`<body>${post("ada", 1, "What comes before") + post("ada", 2, "The post itself") +
+      post("bob", 3, 'See <a href="https://x.com/ada/status/2">x.com/ada/status/2</a> again')}</body>`, { url: "https://x.com/ada/status/2" }).window;
+    expect(xAdapter.findAssistantResponses(document).map(el => el.textContent)).toEqual(["The post itself"]);
+  });
+});
+
 describe("picture addresses", () => {
   it("are those the page would have loaded, at a width a phone can use", async () => {
     const { choosePictures } = await import("../src/extraction/normalize.js");

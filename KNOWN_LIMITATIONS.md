@@ -40,6 +40,10 @@ by a later scoped result; older checks are historical.
 - One Chrome is connected with one phone at a time. A phone can be connected with several browsers and phones.
 - Phones pass new articles on to each other. A phone that is connected only through a third one does not hear of labels, highlights or places from before that connection was made, apart from the last 90 days.
 - Of two changes to the same thing the later one counts, by the clocks of the devices. A clock that is far ahead wins until the others catch up. Changes dated more than a day into the future are refused.
-- A highlight removed on one phone is removed on all of them. A highlight of more than 12 KB stays on the phone it was made on.
-- An article deleted on one phone is archived on the others.
+- A highlight removed on one phone is removed on all of them, without a copy that could be brought back. A highlight of more than 12 KB stays on the phone it was made on.
+- An article deleted on one phone is archived on the others. It comes back to the first one only if it is saved again. If only another phone gets that new save, and its messages arrive in an unlucky order, it stays away there.
+- An article from Chrome goes on to another phone after five minutes at the earliest, because that phone may be getting it from Chrome as well.
+- While a library is sent, every message opens its own connection to every relay. That costs battery once, for the library; the few messages of daily use hardly count.
+- A message that every relay refuses three times is given up. Settings says how many articles could not be sent.
+- A second click on the toolbar button sends the same article once more. The phone recognises it and keeps one.
 - Review dates and the reading history are not shared between phones; the encrypted backup carries them.

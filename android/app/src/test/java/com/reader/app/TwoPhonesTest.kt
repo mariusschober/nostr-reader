@@ -28,11 +28,14 @@ class TwoPhonesTest {
   /** What the relays hold, by address. */
   private val relays = READER_DEFAULT_RELAYS.associateWith { Collections.synchronizedList(mutableListOf<NostrEvent>()) }
   private val down = mutableSetOf<String>()
-  private suspend fun publish(url: String, event: NostrEvent, key: ByteArray): Boolean {
+  private var refuses: (NostrEvent) -> Boolean = { false }
+  private suspend fun publish(url: String, event: NostrEvent, key: ByteArray): Boolean = handOver(url, event, key) == Handover.ACCEPTED
+  private suspend fun handOver(url: String, event: NostrEvent, key: ByteArray): Handover {
     assertTrue("an event relays take", event.frame().toByteArray().size <= 65_536)
-    if (url in down) return false
+    if (url in down) return Handover.FAILED
+    if (refuses(event)) return Handover.REFUSED
     relays.getValue(url) += event
-    return true
+    return Handover.ACCEPTED
   }
   private fun held(pubkey: String): List<NostrEvent> = relays.values.flatten().distinctBy { it.id }.filter { it.kind == WRAP_KIND && listOf("p", pubkey) in it.tags }
 
@@ -55,7 +58,7 @@ class TwoPhonesTest {
     val invite = PhoneInvite(context, db, keys, { url, recipient, _, _ -> held(recipient).filter { it in relays.getValue(url) } }, ::publish)
     init { open += this }
 
-    suspend fun channel() = db.channels().active().single()
+    suspend fun channel() = db.channels().active().single { it.channelId != "chrome" }
     suspend fun save(text: String, list: String = "inbox", at: Long = System.currentTimeMillis()): String {
       val id = ReaderCore.documentId(ReaderCore.canonicalize(text))
       db.insertDocument(DocumentEntity(id, "Title of $name", "url", "Site", "https://example.org/a", "Someone", 1_700_000_000_000, at, "en",
@@ -71,7 +74,7 @@ class TwoPhonesTest {
         publish(READER_DEFAULT_RELAYS[0], manager.buildAck(intent, key), key)
         db.ackIntents().update(intent.copy(completedAt = 1))
       }
-      link.dispatch(channel, key, channel.relays(), {}, ::publish)
+      link.dispatch(channel, key, channel.relays(), {}, ::handOver)
     }
   }
 
@@ -135,7 +138,7 @@ class TwoPhonesTest {
     assertEquals("received", a.db.links().sent(a.channel().channelId, big)!!.state)
     // It does not come back to where it came from.
     b.turn()
-    assertNull(b.db.links().sent("scanned", big))
+    assertNull(b.db.links().sent("scanned", big)?.transferId)
 
     a.unmetered = false
     a.db.links().offerLibrary(a.channel().channelId)
@@ -214,6 +217,171 @@ class TwoPhonesTest {
     val scale = 4
     val pixels = IntArray(bitmap.width * scale * bitmap.height * scale) { bitmap.getPixel(it % (bitmap.width * scale) / scale, it / (bitmap.width * scale) / scale) }
     val source = com.google.zxing.RGBLuminanceSource(bitmap.width * scale, bitmap.height * scale, pixels)
-    assertEquals(code.text, com.google.zxing.qrcode.QRCodeReader().decode(com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))).text)
+    assertEquals(code.text, com.google.zxing.qrcode.QRCodeReader().decode(com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source)),
+      // A drawn code is too even for the search a camera picture needs.
+      mapOf(com.google.zxing.DecodeHintType.PURE_BARCODE to true)).text)
+  }
+
+  /** What Chrome sends for one article: to each phone its own messages, saved at [savedAt] (seconds). */
+  private suspend fun fromChrome(phone: Phone, text: String, savedAt: Long) {
+    val chrome = "chrome"
+    val phoneKey = phone.sealed.getOrPut(chrome) { Secp256k1.randomPrivateKey() }
+    val chromeKey = Secp256k1.randomPrivateKey()
+    val phonePub = Secp256k1.bytesToHex(Secp256k1.getPublicKey(phoneKey)); val chromePub = Secp256k1.bytesToHex(Secp256k1.getPublicKey(chromeKey))
+    val canonical = ReaderCore.canonicalize(text).toByteArray(); val packed = ReaderGzip.encode(canonical)
+    val id = ReaderCore.documentId(ReaderCore.canonicalize(text)); val hash = ReaderCore.sha256Hex(packed)
+    val transfer = "%032x".format(Random.nextLong(1, Long.MAX_VALUE)); val expires = savedAt + 7 * 86400
+    val manifestId = ReaderCore.sha256Hex(buildJsonArray { add("reader/2"); add(transfer); add(id); add(hash); add(packed.size); add(1); add(chromePub); add(phonePub); add(expires) }.toString().toByteArray())
+    val messages = listOf(buildJsonObject {
+      put("protocol", "reader/2"); put("type", "manifest"); put("transferId", transfer); put("manifestId", manifestId); put("documentId", id); put("title", "From Chrome")
+      put("sourceType", "web"); put("capturedAt", savedAt); put("mime", "text/markdown"); put("compression", "gzip"); put("wordCount", 3)
+      put("uncompressedBytes", canonical.size); put("compressedBytes", packed.size); put("compressedSha256", hash); put("documentSha256", id); put("chunkCount", 1)
+      put("senderDevicePubkey", chromePub); put("recipientChannelPubkey", phonePub); put("expiresAt", expires)
+    }, buildJsonObject {
+      put("protocol", "reader/2"); put("type", "chunk"); put("transferId", transfer); put("manifestId", manifestId); put("documentId", id); put("compressedSha256", hash)
+      put("index", 0); put("count", 1); put("dataBase64", java.util.Base64.getEncoder().encodeToString(packed)); put("expiresAt", expires)
+    })
+    for (message in messages) phone.manager.ingestForSync(NostrCodec.sealAndWrap(chromeKey, phonePub, message.toString()).second, chrome, chromePub, phoneKey)
+    assertNotNull(phone.db.transferOutcomes().byTransfer(chrome, transfer))
+  }
+  private fun idOf(text: String) = ReaderCore.documentId(ReaderCore.canonicalize(text))
+  private suspend fun Phone.place(id: String) = db.documents().metadataById(id)?.list
+
+  @Test fun aLargeLibraryArrivesInAnyOrder() = runBlocking<Unit> {
+    val a = Phone("a", "00000000000000aa"); val b = Phone("b", "00000000000000bb")
+    connect(a, b)
+    val old = System.currentTimeMillis() - 40L * 86_400_000
+    repeat(90) { a.save("Article $it " + longText(it, 300), at = old + it) }
+    a.db.links().offerLibrary(a.channel().channelId)
+    a.turn(); b.turn(); a.turn()
+    // b does nothing for a while: only so many are on their way, and one saved now still goes at once.
+    repeat(5) { a.turn() }
+    assertEquals(ArticleSender.MAX_UNDER_WAY, a.db.links().underWay(a.channel().channelId, 0))
+    val fresh = a.save("Saved today")
+    a.turn(); b.turn()
+    assertTrue(b.db.documents().exists(fresh))
+    repeat(5) { a.turn(); b.turn() }
+    assertEquals(91, b.db.links().articles().size)
+  }
+
+  @Test fun aFullStoreLetsTheRestThrough() = runBlocking<Unit> {
+    val a = Phone("a", "00000000000000aa"); val b = Phone("b", "00000000000000bb")
+    connect(a, b)
+    Thread.sleep(5)
+    b.turn(); a.turn()
+    val ids = (1..6).map { a.save("Article $it") }
+    a.turn()
+    val small = TransferManager(b.db, StagingLimits(transfers = 2), b.link)
+    val key = b.sealed.getValue("scanned")
+    val events = held(b.channel().receiverPubkey).sortedWith(compareByDescending<NostrEvent> { it.createdAt }.thenBy { it.id })
+    var coverage: HistoryCoverage? = null
+    suspend fun scan() = scanHistory(HistoryCoverage.plan(coverage, System.currentTimeMillis() / 1000), createdAt = NostrEvent::createdAt,
+      query = { w -> events.filter { it.createdAt in w.since..w.until }.take(w.limit) },
+      consume = { small.ingestForSync(it, "scanned", b.channel().trustedSenderPubkey, key) }, checkpoint = { coverage = it })
+    scan()
+    assertTrue(coverage!!.pending.isEmpty())
+    repeat(6) { scan() }
+    assertEquals(ids.toSet(), b.db.links().articles().map { it.documentId }.toSet())
+    assertNull(coverage!!.skippedSince)
+  }
+
+  @Test fun whatWasPutAwayStaysAwayWhenTheArticleComesLate() = runBlocking<Unit> {
+    for (heardFirst in listOf(false, true)) for (deleted in listOf(false, true)) {
+      relays.values.forEach { it.clear() }
+      val a = Phone("a", "00000000000000aa"); val b = Phone("b", "00000000000000bb")
+      connect(a, b)
+      a.db.links().putPeer(a.db.links().peer(a.channel().channelId)!!.copy(kind = "android"))
+      val now = System.currentTimeMillis()
+      val text = "From Chrome, $heardFirst $deleted"; val id = idOf(text)
+      fromChrome(a, text, now / 1000 - 7200)
+      a.sync.collect()
+      if (deleted) a.db.documents().deleteById(id) else a.db.documents().setList(id, "archived", now + 1)
+      if (heardFirst) repeat(2) { a.turn(); b.turn() }
+      // b was off. Chrome's message has waited for it.
+      fromChrome(b, text, now / 1000 - 7200)
+      b.db.openHelper.writableDatabase.execSQL("UPDATE documents SET createdAt = createdAt - 600000")
+      repeat(3) { b.turn(); a.turn() }
+      val case = "heard first $heardFirst, deleted $deleted"
+      assertEquals(case, if (deleted) null else "archived", a.place(id))
+      assertEquals(case, "archived", b.place(id))
+      // Saved once more, it is wanted again.
+      fromChrome(b, text, now / 1000 + 5)
+      fromChrome(a, text, now / 1000 + 5)
+      repeat(3) { b.turn(); a.turn() }
+      assertEquals(case, "inbox" to "inbox", a.place(id) to b.place(id))
+      a.db.close(); b.db.close(); open.clear()
+    }
+  }
+
+  @Test fun anotherPhoneDoesNotBringBackWhatWasDeleted() = runBlocking<Unit> {
+    val a = Phone("a", "00000000000000aa"); val b = Phone("b", "00000000000000bb")
+    connect(a, b)
+    val id = a.save("Read and done with")
+    a.sync.collect()
+    a.db.documents().deleteById(id)
+    a.sync.collect()
+    // b has not heard of it and passes on its own copy.
+    b.save("Read and done with"); Thread.sleep(5)
+    b.turn(); a.turn(); b.turn(); a.turn()
+    assertNull(a.place(id))
+    // Its reader may.
+    Thread.sleep(5)
+    a.save("Read and done with")
+    repeat(2) { a.turn(); b.turn() }
+    assertEquals("inbox", a.place(id))
+  }
+
+  @Test fun anArticleBothHaveFromChromeIsNotSentBetweenThem() = runBlocking<Unit> {
+    val a = Phone("a", "00000000000000aa"); val b = Phone("b", "00000000000000bb")
+    connect(a, b)
+    a.turn(); b.turn(); a.turn(); Thread.sleep(5)
+    val text = "One article for both"; val saved = System.currentTimeMillis() / 1000
+    fromChrome(a, text, saved); a.turn()
+    assertNull("not at once", a.db.links().sent(a.channel().channelId, idOf(text)))
+    b.turn()
+    fromChrome(b, text, saved)
+    repeat(2) { b.turn(); a.turn() }
+    for (phone in listOf(a, b)) phone.db.openHelper.writableDatabase.execSQL("UPDATE documents SET createdAt = createdAt - 1")
+    // Later, when an article only one of them has would go on.
+    for (phone in listOf(a, b)) {
+      val channel = phone.db.channels().active().single { it.channelId != "chrome" }
+      phone.db.links().offerNew(channel.channelId, 0, Long.MAX_VALUE)
+      assertEquals("received", phone.db.links().sent(channel.channelId, idOf(text))!!.state)
+    }
+    val only = "Only one has this"
+    fromChrome(a, only, saved)
+    a.db.links().offerNew(a.channel().channelId, 0, Long.MAX_VALUE)
+    repeat(2) { a.turn(); b.turn() }
+    assertEquals("inbox", b.place(idOf(only)))
+  }
+
+  @Test fun longHighlightsAndRefusedMessagesHoldNothingUp() = runBlocking<Unit> {
+    val a = Phone("a", "00000000000000aa"); val b = Phone("b", "00000000000000bb")
+    val old = System.currentTimeMillis() - 40L * 86_400_000
+    val words = "Some \"quoted\" words to read. "
+    val marked = a.save("Marked " + words.repeat(900), at = old + 9_000)
+    repeat(10) { a.db.highlights().insert(HighlightEntity("highlight-$it", marked, words.repeat(300).take(7_000 + it), "Marked", "https://example.org/a", old, old,
+      "b0", it * 10, "b0", it * 10 + 7_000 + it, 2, it * 10, it * 10 + 7_000, "x".repeat(64), "y".repeat(64), "YELLOW")) }
+    connect(a, b)
+    a.turn(); b.turn()
+    a.db.links().offerLibrary(a.channel().channelId)
+    repeat(3) { a.turn(); b.turn() }
+    assertTrue(b.db.documents().exists(marked))
+    assertEquals(10, b.db.highlights().exportPage(100, 0).size)
+
+    // One that every relay refuses.
+    refuses = { it.content.length > 20_000 }
+    Thread.sleep(5)
+    val never = a.save(longText(9, 4_000)); a.turn()
+    val channel = a.channel().channelId
+    assertEquals("sent", a.db.links().sent(channel, never)!!.state)
+    val next = a.save("Saved after it")
+    a.turn()
+    suspend fun again() { a.db.openHelper.writableDatabase.execSQL("UPDATE outgoing SET nextAttemptAt = 0"); a.turn(); b.turn() }
+    again(); again()
+    assertTrue("the next one is not held up", b.db.documents().exists(next))
+    again()
+    assertEquals("refused", a.db.links().sent(channel, never)!!.state)
+    assertEquals(0, a.db.links().waitingOutgoing(channel))
   }
 }
