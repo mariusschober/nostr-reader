@@ -23,9 +23,9 @@ object Narration {
           spoken.append(projection.text[global]); offsets += global - block.start
         }
       }
-      for (match in Regex("[^.!?。！？…\n]+(?:[.!?。！？…]+|(?=\\n)|$)").findAll(spoken)) {
-        var start = match.range.first
-        var end = match.range.last + 1
+      for (sentence in Sentences.ranges(spoken)) {
+        var start = sentence.first
+        var end = sentence.last + 1
         while (start < end && spoken[start].isWhitespace()) start++
         while (end > start && spoken[end - 1].isWhitespace()) end--
         while (start < end) {

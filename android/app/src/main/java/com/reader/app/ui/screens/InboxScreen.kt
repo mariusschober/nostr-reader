@@ -121,9 +121,6 @@ fun InboxScreen(
   searchText: String = "",
   onSearchText: (String) -> Unit = {},
   onSubmitSearch: () -> Unit = {},
-  searchScope: com.reader.app.data.SearchScope = com.reader.app.data.SearchScope.ALL,
-  onSearchScope: (com.reader.app.data.SearchScope) -> Unit = {},
-  searchResults: com.reader.app.data.SearchResults? = null,
   searchRecents: List<String> = emptyList(),
   onRecentTap: (String) -> Unit = {},
   onRecentRemove: (String) -> Unit = {},
@@ -399,7 +396,7 @@ fun InboxScreen(
             else SwipeRow(doc, doc.list, c, selecting, doc.documentId in selectedIds,
               open, select, select, { rowMenu = doc }, { onMove(setOf(doc.documentId), it) },
               badges = badgesByDoc[doc.documentId].orEmpty())
-            HorizontalDivider(color = c.divider.copy(alpha = .6f))
+            HorizontalDivider(color = if (com.reader.app.ui.theme.LocalDisplayPolicy.current.monochrome) c.divider else c.divider.copy(alpha = .6f))
           }
           if (searchActive && librarySearch.hasMore) item { TextButton(onClick = onMoreResults, modifier = Modifier.fillMaxWidth()) { Text("Show 50 more") } }
         }
@@ -776,7 +773,7 @@ fun ArticleRow(
         progress = { d.progressFraction.coerceIn(0f, 1f) },
         modifier = Modifier.fillMaxWidth().height(2.dp),
         color = if (mono) c.text else c.secondary,
-        trackColor = if (mono) c.text.copy(alpha = 0.18f) else c.divider,
+        trackColor = if (mono) c.background else c.divider,
       )
     }
     }
@@ -842,235 +839,6 @@ private fun ArchiveSwipeRow(doc: DocumentSummary, colors: com.reader.app.ui.them
         selecting = selecting, selected = selected, onToggleSelect = onToggle,
         onLongPress = onLongPress, badges = badges)
     }
-  }
-}
-
-/** Offline library search UI. Deterministic, no network, no new routes. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SearchContent(
-  query: String,
-  onQuery: (String) -> Unit,
-  onSubmit: () -> Unit,
-  scope: com.reader.app.data.SearchScope,
-  onScope: (com.reader.app.data.SearchScope) -> Unit,
-  results: com.reader.app.data.SearchResults?,
-  recents: List<String>,
-  onRecentTap: (String) -> Unit,
-  onRecentRemove: (String) -> Unit,
-  onRecentsClear: () -> Unit,
-  listState: androidx.compose.foundation.lazy.LazyListState,
-  onOpenResult: (String) -> Unit,
-  colors: com.reader.app.ui.theme.ReaderColors,
-) {
-  val focus = remember { FocusRequester() }
-  val focusManager = LocalFocusManager.current
-  // Autofocus a fresh search, but never steal the keyboard when returning
-  // from an article into an existing query.
-  LaunchedEffect(Unit) { if (query.isBlank()) focus.requestFocus() }
-  Column(Modifier.fillMaxSize()) {
-    OutlinedTextField(
-      value = query,
-      onValueChange = onQuery,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).focusRequester(focus)
-        .semantics { contentDescription = "Search library" },
-      placeholder = { Text("Search library", fontFamily = ReaderFonts.Ui) },
-      leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = colors.secondary) },
-      trailingIcon = {
-        if (query.isNotBlank()) IconButton(onClick = { onQuery("") }) {
-          Icon(Icons.Default.Close, contentDescription = "Clear search", tint = colors.secondary)
-        }
-      },
-      singleLine = true,
-      keyboardOptions = KeyboardOptions(
-        capitalization = KeyboardCapitalization.None,
-        // Exact queries anchor scroll positions: never let autocorrect
-        // silently rewrite proper nouns, code or CJK into something else.
-        autoCorrect = false,
-        imeAction = ImeAction.Search,
-      ),
-      keyboardActions = KeyboardActions(onSearch = {
-        onSubmit()
-        focusManager.clearFocus()
-      }),
-    )
-    Spacer(Modifier.height(4.dp))
-    Text(
-      "Matches ignore case and accents",
-      fontFamily = ReaderFonts.Ui, fontSize = 12.sp, color = colors.secondary,
-      modifier = Modifier.padding(horizontal = 20.dp),
-    )
-    Spacer(Modifier.height(4.dp))
-    Row(
-      Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      SearchScopeChip("All", scope == com.reader.app.data.SearchScope.ALL, colors) {
-        onScope(com.reader.app.data.SearchScope.ALL)
-      }
-      SearchScopeChip("Titles", scope == com.reader.app.data.SearchScope.TITLES, colors) {
-        onScope(com.reader.app.data.SearchScope.TITLES)
-      }
-      SearchScopeChip("This list", scope == com.reader.app.data.SearchScope.THIS_LIST, colors) {
-        onScope(com.reader.app.data.SearchScope.THIS_LIST)
-      }
-    }
-    Spacer(Modifier.height(4.dp))
-    if (query.isBlank()) {
-      if (recents.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          Text("Type two or more letters to search titles and article text.\nEverything stays on this device.",
-            fontFamily = ReaderFonts.Ui, color = colors.secondary, fontSize = 15.sp)
-        }
-      } else {
-        Text("Recent", fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = colors.secondary,
-          modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), state = listState) {
-          items(recents, key = { "recent:$it" }) { recent ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-              Icon(Icons.Default.History, contentDescription = null, tint = colors.secondary,
-                modifier = Modifier.padding(end = 12.dp))
-              Text(recent, fontFamily = ReaderFonts.Ui, fontSize = 16.sp, color = colors.text,
-                modifier = Modifier.weight(1f).combinedClickable(
-                  indication = null,
-                  interactionSource = remember { MutableInteractionSource() },
-                  onClick = { onRecentTap(recent) },
-                ),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-              IconButton(onClick = { onRecentRemove(recent) }) {
-                Icon(Icons.Default.Close, contentDescription = "Remove $recent", tint = colors.secondary)
-              }
-            }
-            Divider(color = colors.divider, thickness = 0.5.dp)
-          }
-          item {
-            TextButton(onClick = onRecentsClear) {
-              Text("Clear all", fontFamily = ReaderFonts.Ui, color = colors.secondary)
-            }
-            Text("On this device only", fontFamily = ReaderFonts.Ui, fontSize = 12.sp, color = colors.secondary,
-              modifier = Modifier.padding(bottom = 16.dp))
-          }
-        }
-      }
-      return@Column
-    }
-    val rows = results?.rows.orEmpty()
-    Text(
-      if (rows.isEmpty()) "No results for “$query”" else resultCountText(rows.size, query),
-      fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = colors.secondary,
-      modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-        .semantics { liveRegion = LiveRegionMode.Polite; stateDescription = countState(rows.size, query) },
-      maxLines = 1, overflow = TextOverflow.Ellipsis,
-    )
-    if (rows.isEmpty()) {
-      Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(Modifier.padding(horizontal = 32.dp)) {
-          Text("No results for “$query”.", fontFamily = ReaderFonts.Ui, color = colors.text, fontSize = 16.sp)
-          Spacer(Modifier.height(8.dp))
-          Text("• Try fewer words\n• Check spelling\n• Browse the Inbox, Priority and Later tabs",
-            fontFamily = ReaderFonts.Ui, color = colors.secondary, fontSize = 15.sp)
-          Spacer(Modifier.height(12.dp))
-          TextButton(onClick = { onQuery("") }) {
-            Text("Clear search", fontFamily = ReaderFonts.Ui, color = colors.text)
-          }
-        }
-      }
-      return@Column
-    }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), state = listState) {
-      items(rows, key = { it.documentId }) { row ->
-        SearchResultRow(row, colors, onOpen = { onOpenResult(row.documentId) })
-        Divider(color = colors.divider, thickness = 0.5.dp)
-      }
-      if (rows.size >= 50) {
-        item {
-          Text("Showing first 50 — keep typing to narrow",
-            fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = colors.secondary,
-            modifier = Modifier.padding(vertical = 12.dp))
-        }
-      }
-    }
-  }
-}
-
-private fun resultCountText(n: Int, query: String): String =
-  if (n == 1) "1 result for “$query”" else "$n results for “$query”"
-
-private fun countState(n: Int, query: String): String =
-  if (n == 0) "No results" else resultCountText(n, query)
-
-@Composable
-private fun SearchScopeChip(
-  label: String,
-  selected: Boolean,
-  colors: com.reader.app.ui.theme.ReaderColors,
-  onClick: () -> Unit,
-) {
-  FilterChip(
-    selected = selected, onClick = onClick,
-    label = { Text(label, fontFamily = ReaderFonts.Ui) },
-    colors = FilterChipDefaults.filterChipColors(
-      selectedContainerColor = colors.text, selectedLabelColor = colors.background,
-      containerColor = colors.background, labelColor = colors.text,
-    ),
-    border = FilterChipDefaults.filterChipBorder(
-      borderColor = colors.divider, selectedBorderColor = colors.text,
-      enabled = true, selected = selected,
-    ),
-  )
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SearchResultRow(
-  row: com.reader.app.data.SearchRow,
-  colors: com.reader.app.ui.theme.ReaderColors,
-  onOpen: () -> Unit,
-) {
-  val mins = ReaderCore.readingMinutes(row.wordCount)
-  Column(
-    Modifier.fillMaxWidth().padding(vertical = 12.dp)
-      .semantics(mergeDescendants = true) {
-        contentDescription = "${row.title}, in ${Triage.tabLabel(row.list)}, $mins minutes"
-        onClick(label = "Open at match", action = { onOpen(); true })
-      }
-      .combinedClickable(
-        indication = null,
-        interactionSource = remember { MutableInteractionSource() },
-        onClick = onOpen,
-      ),
-  ) {
-    Text(row.title, fontFamily = ReaderFonts.Ui, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
-      color = colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    Spacer(Modifier.height(2.dp))
-    Text("${Triage.tabLabel(row.list)} · ${ReaderCore.shortDisplaySource(row.sourceType, row.sourceName, row.sourceUrl)} · $mins min",
-      fontFamily = ReaderFonts.Ui, fontSize = 13.sp, color = colors.secondary, maxLines = 1,
-      overflow = TextOverflow.Ellipsis)
-    row.bodySnippet?.takeIf { it.isNotBlank() }?.let { snippet ->
-      Spacer(Modifier.height(2.dp))
-      Text(snippetAnnotated(snippet), fontFamily = ReaderFonts.Ui, fontSize = 14.sp,
-        color = colors.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
-  }
-}
-
-/** Renders FTS <b> sentinels as bold; anything else is literal text. */
-private fun snippetAnnotated(raw: String): AnnotatedString = buildAnnotatedString {
-  var i = 0
-  while (true) {
-    val open = raw.indexOf("<b>", i)
-    if (open < 0) {
-      append(raw.substring(i))
-      break
-    }
-    append(raw.substring(i, open))
-    val close = raw.indexOf("</b>", open)
-    if (close < 0) {
-      append(raw.substring(open))
-      break
-    }
-    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(raw.substring(open + 3, close)) }
-    i = close + 4
   }
 }
 

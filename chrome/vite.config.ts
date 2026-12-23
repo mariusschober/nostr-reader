@@ -26,7 +26,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         background: resolve(import.meta.dirname, "src/background/service-worker.ts"),
-        popup: resolve(import.meta.dirname, "src/ui/popup.html"),
         options: resolve(import.meta.dirname, "src/ui/options.html"),
         pairing: resolve(import.meta.dirname, "src/ui/pairing.html")
       },

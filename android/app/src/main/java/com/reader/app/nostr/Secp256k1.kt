@@ -1,6 +1,7 @@
 package com.reader.app.nostr
 
 import org.bouncycastle.asn1.sec.SECNamedCurves
+import org.bouncycastle.math.ec.ECAlgorithms
 import org.bouncycastle.math.ec.ECPoint
 import java.math.BigInteger
 import java.security.MessageDigest
@@ -14,6 +15,7 @@ object Secp256k1 {
   private val N: BigInteger = params.n
   private val P: BigInteger = curve.field.characteristic
   private val random = SecureRandom()
+  private const val HEX = "0123456789abcdef"
 
   fun taggedHash(tag: String, vararg parts: ByteArray): ByteArray {
     val tagHash = MessageDigest.getInstance("SHA-256").digest(tag.toByteArray(Charsets.UTF_8))
@@ -30,7 +32,15 @@ object Secp256k1 {
     return md.digest()
   }
 
-  fun bytesToHex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }
+  fun bytesToHex(b: ByteArray): String {
+    val out = CharArray(b.size * 2)
+    for (i in b.indices) {
+      val value = b[i].toInt() and 0xff
+      out[i * 2] = HEX[value ushr 4]
+      out[i * 2 + 1] = HEX[value and 15]
+    }
+    return String(out)
+  }
 
   fun hexToBytes(hex: String): ByteArray {
     require(hex.length % 2 == 0) { "odd hex" }
@@ -142,7 +152,8 @@ object Secp256k1 {
       if (rInt >= P || s >= N) return false
       val point = liftX(pubkeyX)
       val e = BigInteger(1, taggedHash("BIP0340/challenge", r, pubkeyX, msg32)).mod(N)
-      val rPoint = G.multiply(s).add(point.multiply(N.subtract(e))).normalize()
+      // Both products in one pass; everything here is public, so timing tells nothing.
+      val rPoint = ECAlgorithms.sumOfTwoMultiplies(G, s, point, N.subtract(e)).normalize()
       if (rPoint.isInfinity || !hasEvenY(rPoint)) return false
       return xBytes(rPoint).contentEquals(r)
     } catch (e: Exception) {

@@ -25,8 +25,17 @@ class AndroidTtsEngine(ctx: Context) : TtsEngine {
   private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
     .setAudioAttributes(attributes).setWillPauseWhenDucked(true)
     .setOnAudioFocusChangeListener({ change ->
-      // Ducking (CAN_DUCK) means lower volume, not pause; only real loss pauses.
-      if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onFocusLost?.invoke()
+      when (change) {
+        AudioManager.AUDIOFOCUS_LOSS -> onFocusLost?.invoke()
+        // Speech under another sound is lost, so it pauses for a navigation prompt too,
+        // and keeps its place in the queue to hear when the interruption is over.
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> if (active != null) {
+          keepFocus = true
+          try { onFocusLost?.invoke() } finally { keepFocus = false }
+          interrupted = true
+        }
+        AudioManager.AUDIOFOCUS_GAIN -> if (interrupted) { interrupted = false; onFocusReturned?.invoke() }
+      }
     }, handler).build()
   private var tts: TextToSpeech? = null
   override val voiceRequiresNetwork: Boolean? get() = tts?.voice?.isNetworkConnectionRequired
@@ -38,6 +47,10 @@ class AndroidTtsEngine(ctx: Context) : TtsEngine {
     val done: () -> Unit, val range: (Int, Int) -> Unit, val error: (String) -> Unit,
   )
   private var active: Request? = null
+  private var keepFocus = false
+  /** Paused by another sound, not by the listener. Any stop or start of theirs ends it. */
+  private var interrupted = false
+  var onFocusReturned: (() -> Unit)? = null
   var onFocusLost: (() -> Unit)? = null
   override var supportsRangeCallback = false
     private set
@@ -82,6 +95,7 @@ class AndroidTtsEngine(ctx: Context) : TtsEngine {
   private fun submit(request: Request) {
     if (active?.id != request.id) return
     val engine = tts ?: return
+    interrupted = false
     if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
       active = null; request.error("Audio is in use. Try Listen again."); return
     }
@@ -95,6 +109,8 @@ class AndroidTtsEngine(ctx: Context) : TtsEngine {
   override fun stop() {
     active = null
     runCatching { tts?.stop() }
+    if (keepFocus) return
+    interrupted = false
     audio.abandonAudioFocusRequest(focus)
   }
   override fun setSpeed(speed: Float) { runCatching { tts?.setSpeechRate(speed.coerceIn(.75f, 2.5f)) } }

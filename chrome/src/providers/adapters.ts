@@ -224,6 +224,16 @@ export const perplexityAdapter: ProviderAdapter = {
 };
 
 /** Conservative candidate scopes. Live provider acceptance is recorded separately. */
+/** X names a tab `(3) Ada on X: "The post https://t.co/…" / X`. A library needs who and what. */
+export function postTitle(title: string): string {
+  const post = /^(?:\(\d+\+?\)\s*)?(.+?) (?:on|auf) X: ["“„](.*?)["”“]? \/ X$/s.exec(title.trim());
+  if (!post) return title.trim().replace(/^\(\d+\+?\)\s*/, "").replace(/ \/ X$/, "");
+  const words = post[2]!.replace(/https?:\/\/t\.co\/\S+/g, "").replace(/\s+/g, " ").trim();
+  if (!words) return post[1]!;
+  const short = words.length <= 90 ? words : `${words.slice(0, 90).replace(/\s+\S*$/, "")}…`;
+  return `${post[1]}: ${short}`;
+}
+
 function scopedAdapter(id: ProviderAdapter["id"], hosts: string[], routes: RegExp, selectors: string[]): ProviderAdapter {
   return {
     id,
@@ -245,7 +255,7 @@ function scopedAdapter(id: ProviderAdapter["id"], hosts: string[], routes: RegEx
     },
     findMountTarget: (response) => safeResponseRoot(response),
     extractResponse: (response, title, url) => subtreeMarkdown(response, title, url, id === "x"),
-    extractConversationTitle: doc => doc.title.trim() || null,
+    extractConversationTitle: doc => (id === "x" ? postTitle(doc.title) : doc.title.trim()) || null,
   };
 }
 export const notebookAdapter = scopedAdapter("notebook", ["notebook.google.com", "notebooklm.google.com"], /^\/(?:notebook|chat|notes)(?:\/|$)/,

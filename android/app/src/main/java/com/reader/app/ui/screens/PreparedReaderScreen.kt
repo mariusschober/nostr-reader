@@ -54,9 +54,26 @@ import com.reader.app.cursor.SemanticCursor
 import com.reader.app.data.*
 import com.reader.app.prefs.ReaderSettings
 import com.reader.app.ui.theme.*
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** Reads the position itself, so that a scroll step redraws this line and nothing else. */
+@Composable
+private fun ReadingStatus(fraction: () -> Float, minutes: Int, part: String, color: Color, modifier: Modifier) {
+  val label by remember(minutes, part) { derivedStateOf {
+    val now = fraction()
+    val left = kotlin.math.ceil(((1f - now) * minutes).toDouble()).toInt().coerceAtLeast(1)
+    "${(now * 100).toInt()}%" + (if (now >= 1f) " · End of article" else " · about $left min left") + part
+  } }
+  Text(label, style = MaterialTheme.typography.labelSmall, color = color, modifier = modifier)
+}
+
+private fun com.reader.app.data.DocumentEntity.withoutPosition() =
+  copy(progressBlockId = null, progressCharOffset = 0, progressFraction = 0f, lastOpenedAt = 0, updatedAt = 0, state = "")
 
 /** One row entry for the four reading actions. */
 private data class ReadingActionItem(
@@ -237,7 +254,10 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   val db = remember { ReaderDb.get(context) }
   val highlights = remember { HighlightRepository(db) }
   val review = remember { ReviewRepository(db) }
-  val doc by remember(id) { db.documents().observeMetadata(id) }.collectAsState(initial = null)
+  // Saving the position writes to the same row. Without this filter every save redraws the screen.
+  val doc by remember(id) {
+    db.documents().observeMetadata(id).distinctUntilChanged { old, new -> old?.withoutPosition() == new?.withoutPosition() }
+  }.collectAsState(initial = null)
   val marks by remember(id) { db.highlights().observeMarks(id) }.collectAsState(initial = emptyList())
   val scope = rememberCoroutineScope()
   val colors = readerColors(settings.background)
@@ -325,8 +345,8 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   val snackbar = remember { SnackbarHostState() }
 
   LaunchedEffect(id, doc?.documentId, at, loadAttempt) {
-    val source = doc ?: return@LaunchedEffect
-    if (part >= 0 && at == lastAt) return@LaunchedEffect
+    if (doc == null || part >= 0 && at == lastAt) return@LaunchedEffect
+    val source = db.documents().metadataById(id) ?: return@LaunchedEffect
     val hadPart = part >= 0
     lastAt = at
     try {
@@ -366,7 +386,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   }
   LaunchedEffect(prepared) {
     val value = prepared ?: return@LaunchedEffect
-    content = withContext(Dispatchers.Default) { nativeArticleText(value.projection) }
+    content = withContext(Dispatchers.Default) { nativeArticleText(value.projection, context.resources.displayMetrics.density) }
   }
   LaunchedEffect(actions) { activeQuote = actions.firstOrNull()?.let { db.highlights().byId(it) } }
 
@@ -374,6 +394,9 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
   // Survives rotation: a transition in-flight across recreation stays guarded
   // so its action() cannot run twice. UI is disabled while true.
   var transitioning by remember(id) { mutableStateOf(false) }
+  fun fractionAt(section: PreparedSection, cursor: SemanticCursor): Float =
+    if (part == section.index.sections.lastIndex && view?.finished() == true) 1f
+    else section.fraction(section.projection.offset(cursor.blockId, cursor.charOffset))
   fun transition(pauseAudio: Boolean = false, action: suspend () -> Unit) {
     if (transitioning) {
       scope.launch { snackbar.showSnackbar("Saving… please wait.") }
@@ -384,7 +407,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
     val cursor = inspectionOrigin ?: liveCursor ?: view?.currentCursor() ?: initial
     if (inspectionOrigin == null) initial = cursor
     prepared?.takeIf { !speechPlayWhenReady }?.let {
-      try { app.progress.offer(cursor, if (inspectionOrigin != null) inspectionFraction else it.fraction(it.projection.offset(cursor.blockId, cursor.charOffset))) }
+      try { app.progress.offer(cursor, if (inspectionOrigin != null) inspectionFraction else fractionAt(it, cursor)) }
       catch (_: Exception) { /* offer is coalesced; flush below surfaces failures */ }
     }
     transitioning = true
@@ -431,12 +454,25 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
       com.reader.app.ui.theme.ReaderWindow.readerSurface = null
     }
   }
-  // Reading sessions run long: never let the lock screen interrupt
-  // mid-paragraph. Scoped strictly to the reader and speed-read surfaces.
-  DisposableEffect(id) {
-    val window = (context as? android.app.Activity)?.window
-    window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+  // A long page may be read without a touch, so the screen stays on for five minutes after
+  // the last one. Someone who fell asleep over the text does not find an empty battery.
+  LaunchedEffect(id) {
+    val window = (context as? android.app.Activity)?.window ?: return@LaunchedEffect
+    try {
+      com.reader.app.ui.theme.ReaderWindow.interactions.collectLatest {
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        delay(5 * 60_000L)
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      }
+    } finally { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+  }
+  // While Listen plays, the volume keys mean volume.
+  val turnsPages = settings.turnsPages()
+  val keysTurnPages = turnsPages && !speechPlayWhenReady
+  DisposableEffect(keysTurnPages) {
+    val turn = { forward: Boolean -> view?.let { it.turnPage(forward); true } ?: false }
+    if (keysTurnPages) com.reader.app.ui.theme.ReaderWindow.turnPage = turn
+    onDispose { if (com.reader.app.ui.theme.ReaderWindow.turnPage === turn) com.reader.app.ui.theme.ReaderWindow.turnPage = null }
   }
   val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
   DisposableEffect(id, lifecycle) {
@@ -616,12 +652,11 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
       Column(Modifier.heightIn(max = dockMaxHeight).verticalScroll(rememberScrollState())) {
         val ready = prepared
         if (ready != null) {
-          val fraction = if (atEndOfPart && part == ready.index.sections.lastIndex) 1f else (liveFraction ?: doc?.progressFraction ?: 0f).coerceIn(0f, 1f)
-          val mins = kotlin.math.ceil(((1f-fraction) * com.reader.app.core.ReaderCore.readingMinutes(doc?.wordCount ?: 0)).toDouble()).toInt().coerceAtLeast(1)
           Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${(fraction*100).toInt()}%" + (if (fraction >= 1f) " · End of article" else " · about $mins min left") +
-              (if (ready.index.sections.size > 1) " · Part ${part+1}/${ready.index.sections.size}" else ""),
-              style = MaterialTheme.typography.labelSmall, color = colors.secondary, modifier = Modifier.weight(1f))
+            ReadingStatus({ if (atEndOfPart && part == ready.index.sections.lastIndex) 1f else (liveFraction ?: doc?.progressFraction ?: 0f).coerceIn(0f, 1f) },
+              com.reader.app.core.ReaderCore.readingMinutes(doc?.wordCount ?: 0),
+              if (ready.index.sections.size > 1) " · Part ${part+1}/${ready.index.sections.size}" else "",
+              colors.secondary, Modifier.weight(1f))
             if (undo != null) TextButton(onClick = {
               val change = undo ?: return@TextButton
               transition { view?.clearSelection(); if (highlights.undo(change)) undo = null else snackbar.showSnackbar("Later highlight changes were kept.") }
@@ -646,7 +681,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
           // Four equally weighted reading actions: Highlight · Contents ·
           // Listen · Speed. Labels wrap to a 2x2 grid at enlarged text rather
           // than scrolling or shrinking.
-          val cursorNow = liveCursor ?: view?.currentCursor() ?: initial
+          fun cursorNow() = liveCursor ?: view?.currentCursor() ?: initial
           val readingActions = listOf(
             ReadingActionItem("Highlight", Icons.Default.BorderColor, pen, ready != null) {
               if (!settings.highlightCoachSeen) {
@@ -664,10 +699,10 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
               if (speechPlayWhenReady) Icons.Default.Pause else Icons.AutoMirrored.Filled.VolumeUp, speechPlayWhenReady, ready != null) {
               if (speechPlayWhenReady) onPauseAudio()
               else if (playerVisible) onResumeAudio()
-              else prepared?.let { transition(pauseAudio = true) { onListen(it.projection, cursorNow) } }
+              else prepared?.let { transition(pauseAudio = true) { onListen(it.projection, cursorNow()) } }
             },
             ReadingActionItem("Speed", Icons.Default.Speed, false, ready != null) {
-              transition(pauseAudio = true) { onSpeedRead(cursorNow) }
+              transition(pauseAudio = true) { onSpeedRead(cursorNow()) }
             },
           )
           if (LocalDensity.current.fontScale > 1.3f) Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -814,14 +849,14 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
             })
             jumpMatch?.takeIf { it.part == part && it.end != null }?.let { match ->
               val start = ready.projection.offset(match.cursor.blockId, match.cursor.charOffset)
-              add(NativeMark("search-hit", start, match.end!!, 0, colors.link.copy(alpha = .25f).toArgb(), colors.text.toArgb()))
+              add(NativeMark("search-hit", start, match.end!!, 0, (if (monochrome) Color.Transparent else colors.link.copy(alpha = .25f)).toArgb(), colors.text.toArgb(), if (monochrome) "box" else "none"))
             }
             // Search-landing tint: one fading span over the matched text.
             // Cleared on the first real scroll (see onCursor below).
             if (matchTint && at != null && atEnd != null) {
               val start = ready.projection.offset(at.blockId, at.charOffset)
               if (atEnd > start) add(NativeMark("search-hit", start, atEnd.coerceAtMost(ready.projection.text.length),
-                System.currentTimeMillis(), colors.link.copy(alpha = 0.28f).toArgb(), colors.text.toArgb()))
+                System.currentTimeMillis(), (if (monochrome) Color.Transparent else colors.link.copy(alpha = 0.28f)).toArgb(), colors.text.toArgb(), if (monochrome) "box" else "none"))
             }
           }
         }
@@ -843,6 +878,7 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
             AndroidView(factory = { NativeArticleView(it).also { view = it } },
               modifier = Modifier.widthIn(max = capWidth).fillMaxHeight().clipToBounds(),
               update = { native ->
+          native.monochrome = monochrome
           if (native.tag != styleKey) {
             native.display(id, ready.projection, text, settings, colors.text.toArgb(), colors.background.toArgb(), marginDp(settings.margin, wide), initial, linkColor = colors.link.toArgb())
             native.tag = styleKey
@@ -857,6 +893,15 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
           // Immersive toggle: any clean tap (no pen, no selection) flips the
           // chrome. Drag physics and selection are untouched.
           native.onTap = { view?.retainPassageOnLayout(); immersed = !immersed }
+          native.edgeTaps = turnsPages
+          native.onBeyond = { forward ->
+            if (forward && part < ready.index.sections.lastIndex) transition { initial = SemanticCursor.start(id); liveCursor = null; part++ }
+            else if (!forward && part > 0) transition {
+              // Backwards leads to the end of the part before.
+              val before = app.articles.section(id, part - 1)
+              initial = before.projection.cursor(id, before.projection.text.length); liveCursor = null; part--
+            }
+          }
           native.onCursor = { cursor, fraction ->
             liveCursor = cursor
             // Whole-document fraction for the footer: the raw callback value
@@ -864,7 +909,8 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
             // starts. One offset computation feeds both the footer and the
             // durable progress offer.
             if (native.tag == styleKey) {
-              val whole = ready.fraction(ready.projection.offset(cursor.blockId, cursor.charOffset))
+              val whole = if (fraction >= 1f && part == ready.index.sections.lastIndex) 1f
+                else ready.fraction(ready.projection.offset(cursor.blockId, cursor.charOffset))
               liveFraction = whole
               if (!speechPlayWhenReady && inspectionOrigin == null) app.progress.offer(cursor, whole)
             }
@@ -1081,7 +1127,8 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
                     Text(
                       buildAnnotatedString {
                         append(snippet.substring(0, ms))
-                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, background = colors.link.copy(alpha = .18f))) { append(snippet.substring(ms, me)) }
+                        withStyle(if (monochrome) SpanStyle(fontWeight = FontWeight.Bold, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
+                          else SpanStyle(fontWeight = FontWeight.SemiBold, background = colors.link.copy(alpha = .18f))) { append(snippet.substring(ms, me)) }
                         append(snippet.substring(me))
                       },
                       style = MaterialTheme.typography.bodyMedium,

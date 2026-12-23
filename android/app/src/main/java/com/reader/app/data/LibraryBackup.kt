@@ -257,7 +257,7 @@ object LibraryBackup {
           docsSkipped++
           continue
         }
-        db.insertDocumentIndexed(
+        db.insertDocument(
           DocumentEntity(
             documentId = verifiedId,
             title = doc.title.take(500),

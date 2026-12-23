@@ -23,6 +23,11 @@ android {
       if (providers.gradleProperty("readerQa").orNull == "true") applicationIdSuffix = ".qa"
     }
     release {
+      if (providers.gradleProperty("readerQa").orNull == "true") applicationIdSuffix = ".qa"
+      // The app on the phones was installed with the debug key of one Mac, and Android takes an
+      // update only from the same key. Built on that Mac, a release therefore updates it in place;
+      // built anywhere else, Android refuses it. Never uninstall to get around that: the library and the keys go with it.
+      signingConfig = signingConfigs.getByName("debug")
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

@@ -726,18 +726,12 @@ val MIGRATION_10_11 = object : Migration(10, 11) {
 }
 
 /**
- * Stage Search: offline full-text index. The FTS5 table is created from one
- * exact DDL string ([SearchSchema]) both here and on fresh installs, because
- * Room annotations cannot express per-column UNINDEXED. Content backfill runs
- * in Kotlin on first search (see SearchRepository.ensureIndexed) so Arabic
- * normalization applies uniformly; the migration itself stays pure SQL.
+ * Version 11 -> 12 once built a second copy of every article for a full-text index.
+ * Nothing reads it: that index only finds the beginnings of words, and search here also
+ * finds "schutz" in "Datenschutz". The step remains for databases that old.
  */
 val MIGRATION_11_12 = object : Migration(11, 12) {
-  override fun migrate(db: SupportSQLiteDatabase) {
-    // Best-effort: devices without the FTS5 module keep a working database
-    // and the LIKE fallback path; nothing here may throw the upgrade.
-    com.reader.app.data.SearchFtsSupport.ensureTable(db)
-  }
+  override fun migrate(db: SupportSQLiteDatabase) = Unit
 }
 
 /**
@@ -773,9 +767,12 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
   }
 }
 
-/** Version 13 -> 14: shares wait in a table of their own until the reader decides. */
+/** Version 13 -> 14: shares wait in a table of their own until the reader decides; the unread search copy goes. */
 val MIGRATION_13_14 = object : Migration(13, 14) {
   override fun migrate(db: SupportSQLiteDatabase) {
+    // Phones whose SQLite has no FTS5 never had the table, and cannot drop it either.
+    db.execSQL("DROP TRIGGER IF EXISTS trg_documents_fts_del")
+    try { db.execSQL("DROP TABLE IF EXISTS documents_fts") } catch (_: android.database.SQLException) { }
     db.execSQL(
       """CREATE TABLE IF NOT EXISTS pending_shares (
         shareId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, preview TEXT NOT NULL, subject TEXT,
@@ -827,29 +824,8 @@ abstract class ReaderDb : RoomDatabase() {
   abstract fun readingStats(): ReadingStatsDao
   abstract fun pendingShares(): com.reader.app.sync.PendingShareDao
 
-  /**
-   * Document insert that also maintains the FTS index in the same transaction.
-   * All production intake paths must use this instead of `documents().insert`
-   * so the search index can never silently fall behind the library.
-   *
-   * The index write is best-effort by design: on devices without the FTS5
-   * module it is skipped (the LIKE fallback serves search), and an index
-   * failure must never abort the document commit itself.
-   */
-  suspend fun insertDocumentIndexed(doc: DocumentEntity): Long = withTransaction {
-    val row = documents().insert(doc)
-    if (row != -1L && com.reader.app.data.SearchFtsSupport.ensureTable(openHelper.writableDatabase)) {
-      runCatching {
-        search().execFts(
-          SimpleSQLiteQuery(
-            "INSERT INTO documents_fts(documentId, title, body) VALUES (?, ?, ?)",
-            arrayOf<Any?>(doc.documentId, com.reader.app.core.SearchQuery.ftsNormalize(doc.title), com.reader.app.core.SearchQuery.ftsNormalize(doc.canonicalMarkdown)),
-          ),
-        )
-      }
-    }
-    row
-  }
+  /** The article and its content parts, together or not at all. */
+  suspend fun insertDocument(doc: DocumentEntity): Long = withTransaction { documents().insert(doc) }
 
   companion object {
     @Volatile
@@ -857,11 +833,6 @@ abstract class ReaderDb : RoomDatabase() {
     fun get(ctx: Context): ReaderDb = instance ?: synchronized(this) {
       instance ?: Room.databaseBuilder(ctx.applicationContext, ReaderDb::class.java, "reader.db")
         .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
-        .addCallback(object : Callback() {
-          override fun onCreate(db: SupportSQLiteDatabase) {
-            com.reader.app.data.SearchFtsSupport.ensureTable(db)
-          }
-        })
         .build()
         .also { instance = it }
     }

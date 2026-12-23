@@ -52,7 +52,10 @@ data class ReaderSettings(
    * the user who has already highlighted is not re-taught.
    */
   val highlightCoachSeen: Boolean = false,
+  /** Volume keys and screen edges turn pages. Null follows the display: on for e-ink. */
+  val pageTurning: Boolean? = null,
 ) {
+  fun turnsPages(): Boolean = pageTurning ?: (display == DisplayMode.MONOCHROME)
   fun lineHeightMultiplier(): Float = when (lineSpacing) {
     LineSpacing.COMPACT -> 1.35f
     LineSpacing.COMFORT -> 1.50f
@@ -79,6 +82,7 @@ class Prefs(private val ctx: Context) {
     val SEARCH_TITLES = booleanPreferencesKey("searchTitlesOnly")
     val BOLD = booleanPreferencesKey("boldText")
     val ARCHIVE_COACH = booleanPreferencesKey("archiveCoachShown")
+    val PAGE_TURNING = booleanPreferencesKey("pageTurning")
     val HIGHLIGHT_COACH = booleanPreferencesKey("highlightCoachSeen")
     /** Label-id to palette key; a dedicated map so whole-settings saves cannot drop it. */
     val LABEL_COLORS = stringSetPreferencesKey("labelColors")
@@ -131,6 +135,7 @@ class Prefs(private val ctx: Context) {
         set(K.SORT, s.sort.name)
         set(K.AGE, s.age.name)
         set(K.BOLD, s.bold)
+        s.pageTurning?.let { set(K.PAGE_TURNING, it) }
         set(K.LABELS, s.labelIds)
         set(K.UNLABELED, s.unlabeled)
         set(K.SEARCH_CURRENT, s.searchCurrentShelf)
@@ -248,6 +253,7 @@ internal fun decodeSettings(d: Preferences): ReaderSettings {
     sort = runCatching { LibrarySort.valueOf(d[Prefs.K.SORT] ?: "NEWEST") }.getOrDefault(LibrarySort.NEWEST),
     age = runCatching { AgeFilter.valueOf(d[Prefs.K.AGE] ?: "ANY") }.getOrDefault(AgeFilter.ANY),
     bold = d[Prefs.K.BOLD] == true,
+    pageTurning = d[Prefs.K.PAGE_TURNING],
     labelIds = d[Prefs.K.LABELS].orEmpty(),
     unlabeled = d[Prefs.K.UNLABELED] == true,
     searchCurrentShelf = d[Prefs.K.SEARCH_CURRENT] == true,

@@ -98,10 +98,17 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
   var onLink: (String) -> Unit = {}
   internal fun activateLink(target: String) { if (!pen) onLink(target) }
   var onTap: () -> Unit = {}
+  /** Taps near the left and right edge turn the page instead of showing the controls. */
+  var edgeTaps = false
+  /** A page turn at the very end (true) or beginning (false) of this part. */
+  var onBeyond: (forward: Boolean) -> Unit = {}
+  private var tapStopsFling = false
   var gestureActive = false
     private set
   /** E-ink / reduced motion: swap the swipe-settle animation for an instant snap. */
   var reducedMotion = false
+  /** Black and white only: rules in tables are solid, not see-through. */
+  var monochrome = false
   var onTable: (Int) -> Unit = {}
   /** Viewport position for overlay affordances (e.g. back-to-top). */
   var onAtEnd: (Boolean) -> Unit = {}
@@ -156,6 +163,23 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val textBottom = layout.getLineBaseline(line) + layout.getLineDescent(line) + body.totalPaddingTop
     return body.scrollY + body.height - body.totalPaddingBottom >= textBottom - dp(2)
   }
+  /** The last line is on screen, in an article that had to be scrolled to get there. */
+  fun finished(): Boolean = maxScrollY() > 0 && isAtEnd()
+
+  /**
+   * One screen on or back, without movement in between, which e-ink cannot show cleanly.
+   * The last whole line of the old screen becomes the first of the new one.
+   */
+  fun turnPage(forward: Boolean) {
+    stopFling()
+    val layout = body.layout ?: return
+    if (body.height <= 0) return
+    if (forward && (maxScrollY() == 0 || isAtEnd()) || !forward && body.scrollY <= 0) { onBeyond(forward); return }
+    val target = pageTurnTarget(layout, body.scrollY - body.paddingTop, body.height, forward) + body.paddingTop
+    body.scrollTo(0, target.coerceIn(0, maxScrollY()))
+    onAtEnd(isAtEnd())
+  }
+
   private fun stopFling() { fling.forceFinished(true); removeCallbacks(flingFrame) }
 
   /** Animated return to the article start (back-to-top bubble). */
@@ -179,6 +203,8 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
         penSettlement.beginGesture()
         gestureActive = true
         gestureAbandoned = false
+        // A finger that only stops the moving text asks for nothing else.
+        tapStopsFling = !fling.isFinished
         stopFling()
         recycleVelocity()
         velocity = VelocityTracker.obtain().also { it.addMovement(event) }
@@ -469,7 +495,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       }
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y }
-        MotionEvent.ACTION_UP -> if (actionMode == null && body.selectionStart == body.selectionEnd &&
+        MotionEvent.ACTION_UP -> if (!tapStopsFling && actionMode == null && body.selectionStart == body.selectionEnd &&
           kotlin.math.abs(event.x - downX) < dp(8) && kotlin.math.abs(event.y - downY) < dp(8)) {
           val at = body.getOffsetForPosition(event.x, event.y)
           val hits = markRanges.filter { it.id != "search-hit" && at >= it.start && at < it.end }.sortedByDescending { it.createdAt }
@@ -487,7 +513,11 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
             // A stationary background tap toggles focus in either mode. A tap
             // on a link or table while highlighting stays inert instead of
             // toggling focus by accident.
-            link == null && table < 0 -> onTap()
+            link == null && table < 0 -> when {
+              edgeTaps && event.x < body.width * EDGE -> turnPage(false)
+              edgeTaps && event.x > body.width * (1 - EDGE) -> turnPage(true)
+              else -> onTap()
+            }
           }
         }
       }
@@ -612,7 +642,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val value = projection ?: return
     if (value.tables.isEmpty()) return
     val text = body.text as? Spannable ?: return
-    styleNativeTables(text, value, body.paint, body.width - body.totalPaddingLeft - body.totalPaddingRight)
+    styleNativeTables(text, value, body.paint, body.width - body.totalPaddingLeft - body.totalPaddingRight, monochrome)
     body.requestLayout()
     body.invalidate()
   }
@@ -736,7 +766,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
     val value = projection ?: return
     val cursor = currentCursor() ?: return
     val at = value.offset(cursor.blockId, cursor.charOffset)
-    onCursor(cursor, if (value.text.isEmpty()) 0f else at.toFloat() / value.text.length)
+    onCursor(cursor, if (value.text.isEmpty()) 0f else if (finished()) 1f else at.toFloat() / value.text.length)
   }
 
   private fun selectionChanged(start: Int, end: Int) {
@@ -914,6 +944,12 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
       // dense displays. A slightly finer double rule keeps a real paper-like
       // separation while remaining above a physical pixel on e-ink.
       val ruleStroke = if (run.edge == "double") maxOf(1f, stroke * 0.68f) else stroke
+      if (run.edge == "box") {
+        monoEdgePaint.pathEffect = null
+        monoEdgePaint.strokeWidth = stroke
+        canvas.drawRect(left, runTop + stroke, right, runBottom - stroke, monoEdgePaint)
+        continue
+      }
       val ys = nativeMonoUnderlineOffsets(
         layout = layout,
         line = run.line,
@@ -957,6 +993,7 @@ class NativeArticleView(context: Context) : FrameLayout(context) {
 
   companion object {
     private const val HIGHLIGHT_ACTION = 0x52454144
+    private const val EDGE = .22f
   }
 }
 
@@ -1146,7 +1183,27 @@ private class ArticleLink(private val target: String, private val underline: Boo
 }
 
 /** Build on Dispatchers.Default before assigning to the native surface. */
-fun nativeArticleText(value: RenderedProjection): SpannableString {
+/** Layout position of the new first line. [top] and the result count from the first line of the text. */
+internal fun pageTurnTarget(layout: Layout, top: Int, height: Int, forward: Boolean): Int {
+  if (forward) {
+    val bottom = top + height
+    var line = layout.getLineForVertical(bottom)
+    if (layout.getLineBottom(line) > bottom) line--
+    val next = layout.getLineTop(line.coerceAtLeast(0))
+    // A line taller than the screen: go on inside it.
+    return if (next > top) next else top + height * 9 / 10
+  }
+  var first = layout.getLineForVertical(top.coerceAtLeast(0))
+  if (layout.getLineTop(first) < top && first < layout.lineCount - 1) first++
+  val wanted = layout.getLineBottom(first) - height
+  if (wanted <= 0) return -height
+  var line = layout.getLineForVertical(wanted)
+  if (layout.getLineTop(line) < wanted) line++
+  val previous = layout.getLineTop(line)
+  return if (previous < top) previous else top - height * 9 / 10
+}
+
+fun nativeArticleText(value: RenderedProjection, density: Float = 1f): SpannableString {
   val out = SpannableString(value.text)
   fun span(style: Any, start: Int, end: Int) {
     if (end > start) out.setSpan(style, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1170,7 +1227,7 @@ fun nativeArticleText(value: RenderedProjection): SpannableString {
       span(StyleSpan(Typeface.BOLD), it.start, it.bodyEnd)
     }
     if (it.kind == TextKind.CODE || it.kind == TextKind.TABLE) span(TypefaceSpan("monospace"), it.start, it.end)
-    if (it.depth > 0) span(LeadingMarginSpan.Standard(it.depth * 16), it.start, it.end)
+    if (it.depth > 0) span(LeadingMarginSpan.Standard((it.depth * 16 * density).toInt()), it.start, it.end)
   }
   return out
 }

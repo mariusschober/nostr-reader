@@ -130,7 +130,11 @@ class MainActivity : ComponentActivity() {
       }
     }
     if (savedInstanceState == null) handleIncomingIntent(intent)
-    window.setBackgroundDrawableResource(android.R.color.black)
+    getSharedPreferences("launch", MODE_PRIVATE).getInt("surface", 0).takeIf { it != 0 }?.let { color ->
+      window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(color))
+      window.statusBarColor = color
+      window.navigationBarColor = color
+    }
     setContent {
       val loadedSettings by remember { prefs.flow }.collectAsState(initial = null)
       val settings = loadedSettings ?: return@setContent
@@ -199,17 +203,15 @@ class MainActivity : ComponentActivity() {
       var pairingChannelId by remember { mutableStateOf<String?>(null) }
       // Playback truth comes from the service through one process-wide bus: the
       // Activity only observes it and sends commands.
-      val ttsPlayback by TtsPlaybackBus.state.collectAsState()
+      // Without the spoken position: a word must not redraw the whole interface.
+      val ttsPlayback by remember { TtsPlaybackBus.transport }.collectAsState(initial = TtsPlaybackBus.state.value.copy(cursor = null, index = 0, total = 0))
       var readerMove by remember { mutableStateOf<MoveNotice?>(null) }
       val articleMoves = remember { ArticleMoves(db) }
       var readerMoving by remember { mutableStateOf(false) }
-      // Library search: text + scope survive rotation; results re-query.
+      // Library search: the text survives rotation; results re-query.
       // Blank query always means "no search" (never MATCH '').
       var searchActive by rememberSaveable { mutableStateOf(false) }
       var searchText by rememberSaveable { mutableStateOf("") }
-      // Scope persisted as a name (enums need explicit savers to survive process death).
-      var searchScopeName by rememberSaveable { mutableStateOf(com.reader.app.data.SearchScope.ALL.name) }
-      val searchScope = com.reader.app.data.SearchScope.valueOf(searchScopeName)
       var recentsTick by remember { mutableIntStateOf(0) }
       val recentsStore = remember { com.reader.app.data.RecentsStore(this@MainActivity) }
       // Labels: counts stream live; the doc→norms map reloads on library or
@@ -250,7 +252,7 @@ class MainActivity : ComponentActivity() {
           catch (_: Exception) { notices.show("Couldn’t update labels. Try again.") }
         }
       }
-      val searchRepo = remember { com.reader.app.data.SearchRepository(db, (application as com.reader.app.ReaderApp).articles, recentsStore) }
+      val searchRepo = remember { com.reader.app.data.SearchRepository(db, (application as com.reader.app.ReaderApp).articles) }
       var searchPages by rememberSaveable { mutableIntStateOf(1) }
       var librarySearch by remember { mutableStateOf(com.reader.app.data.LibrarySearchResult()) }
       val searchRequest = com.reader.app.data.LibrarySearchRequest(searchText,
@@ -289,8 +291,11 @@ class MainActivity : ComponentActivity() {
       // and route changes recompute the decor/bars from the current surface.
       val readerFocused = com.reader.app.ui.theme.ReaderWindow.readerFocused
       val readerSurface = com.reader.app.ui.theme.ReaderWindow.readerSurface
-      SideEffect {
-        val bg = (if (readerFocused) readerSurface else null) ?: windowColors.background
+      val windowSurface = (if (readerFocused) readerSurface else null) ?: windowColors.background
+      val launchSurface = com.reader.app.ui.theme.appColors().background.toArgb()
+      DisposableEffect(windowSurface, readerFocused, launchSurface) {
+        val bg = windowSurface
+        rememberLaunchSurface(launchSurface)
         window.decorView.setBackgroundColor(bg.toArgb())
         window.statusBarColor = bg.toArgb()
         window.navigationBarColor = bg.toArgb()
@@ -316,6 +321,7 @@ class MainActivity : ComponentActivity() {
         } else {
           controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
+        onDispose { }
       }
 
       suspend fun computeLibraryStats(summaries: List<com.reader.app.data.DocumentSummary>): com.reader.app.ui.screens.LibraryStats =
@@ -587,8 +593,6 @@ class MainActivity : ComponentActivity() {
               recentsTick++
             }
           },
-          searchScope = searchScope,
-          onSearchScope = { searchScopeName = it.name },
           searchRecents = remember(searchActive, recentsTick) { recentsStore.recents() },
           onRecentTap = { tapped -> searchText = tapped },
           onRecentRemove = { removed -> recentsStore.remove(removed); recentsTick++ },
@@ -716,7 +720,8 @@ class MainActivity : ComponentActivity() {
           playerVisible = ttsPlayback.documentId == r.id && !ttsPlayback.ended,
           player = {
             if (ttsPlayback.documentId == r.id && !ttsPlayback.ended) {
-              TtsBar(ttsPlayback, com.reader.app.ui.theme.readerColors(settings.background),
+              val spoken by remember { TtsPlaybackBus.sentences }.collectAsState(initial = TtsPlaybackBus.state.value)
+              TtsBar(spoken, com.reader.app.ui.theme.readerColors(settings.background),
                 onPrev = { ttsClient?.prev() },
                 onToggle = { if (ttsPlayback.playWhenReady) ttsClient?.pause() else ttsClient?.play() },
                 onNext = { ttsClient?.next() },
@@ -761,12 +766,10 @@ class MainActivity : ComponentActivity() {
             val start = candidates.lastOrNull { ready[it].start <= r.from.charOffset } ?: candidates.firstOrNull() ?: 0
             RsvpScreen(tokens = ready, settings = settings, startIndex = start,
               onWpm = { w -> lifecycleScope.launch { prefs.save(prefs.load().copy(rsvpWpm = w)) } },
+              onPosition = { cursor -> app.persistenceScope.launch { offerSpeedPosition(r.id, section, ready, cursor); app.progress.flush() } },
               onExit = { cursor -> lifecycleScope.launch {
-                val actual = cursor.copy(documentId = r.id)
-                val prepared = section
-                val writer = (application as com.reader.app.ReaderApp).progress
-                writer.offer(actual, prepared?.fraction(prepared.projection.offset(actual.blockId, actual.charOffset)) ?: 0f)
-                writer.flush()
+                offerSpeedPosition(r.id, section, ready, cursor)
+                app.progress.flush()
                 // Resume actual Speed progress, consuming any old search/quote landing.
                 stack.pop()
                 (stack.current() as? Route.Reader)?.let { previous -> destinationState.removeState(previous.toString()); stack.pop() }
@@ -915,7 +918,7 @@ class MainActivity : ComponentActivity() {
           state = ttsPlayback,
           colors = com.reader.app.ui.theme.appColors(),
           onOpen = { ttsPlayback.documentId?.let { target ->
-            go(Route.Reader(target, at = ttsPlayback.cursor?.takeIf { it.documentId == target }))
+            go(Route.Reader(target, at = TtsPlaybackBus.state.value.cursor?.takeIf { it.documentId == target }))
           } },
           onToggle = { if (ttsPlayback.playWhenReady) ttsClient?.pause() else ttsClient?.play() },
           onStop = { ttsClient?.stop() },
@@ -942,6 +945,37 @@ class MainActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleIncomingIntent(intent)
+  }
+
+  override fun onUserInteraction() {
+    super.onUserInteraction()
+    com.reader.app.ui.theme.ReaderWindow.interactions.value++
+  }
+
+  override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+    val forward = when (event.keyCode) {
+      android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> true
+      android.view.KeyEvent.KEYCODE_VOLUME_UP -> false
+      else -> return super.dispatchKeyEvent(event)
+    }
+    val turn = com.reader.app.ui.theme.ReaderWindow.turnPage ?: return super.dispatchKeyEvent(event)
+    // The release is swallowed as well, or Android would show the volume.
+    if (event.action != android.view.KeyEvent.ACTION_DOWN) return true
+    onUserInteraction()
+    return turn(forward) || super.dispatchKeyEvent(event)
+  }
+
+  private fun offerSpeedPosition(id: String, section: com.reader.app.data.PreparedSection?, tokens: List<com.reader.app.rsvp.RsvpToken>, cursor: SemanticCursor) {
+    if (section == null) return
+    val last = tokens.lastOrNull()?.let { it.blockId == cursor.blockId && it.start == cursor.charOffset } == true &&
+      section.section == section.index.sections.lastIndex
+    app.progress.offer(cursor.copy(documentId = id), if (last) 1f else section.fraction(section.projection.offset(cursor.blockId, cursor.charOffset)))
+  }
+
+  /** The ground for the next cold start, before the settings are read. */
+  private fun rememberLaunchSurface(color: Int) {
+    val store = getSharedPreferences("launch", MODE_PRIVATE)
+    if (store.getInt("surface", 0) != color) store.edit().putInt("surface", color).apply()
   }
 
   override fun onResume() {

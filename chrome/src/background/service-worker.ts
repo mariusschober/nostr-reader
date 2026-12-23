@@ -1080,7 +1080,7 @@ async function cancelPairing(sessionId: string): Promise<boolean> {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     const trustedPage = _sender.id === chrome.runtime.id &&
-      ["src/ui/options.html", "src/ui/pairing.html", "src/ui/popup.html"].some(path => _sender.url === chrome.runtime.getURL(path));
+      ["src/ui/options.html", "src/ui/pairing.html"].some(path => _sender.url === chrome.runtime.getURL(path));
     const captureRequest = msg?.kind === "reader-capture" || msg?.kind === "reader-delivery-receipt";
     if (!trustedPage && (!captureRequest || _sender.id !== chrome.runtime.id || !_sender.tab)) throw new Error("Untrusted extension request");
     if (msg?.kind === "reader-capture") {

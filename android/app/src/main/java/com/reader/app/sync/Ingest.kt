@@ -188,7 +188,7 @@ object Ingest {
       ?: canonical.lineSequence().firstOrNull { Regex("^#{1,6}\\s+").containsMatchIn(it) }?.replaceFirst(Regex("^#{1,6}\\s+"), "")?.trim()?.take(500)
       ?: "Untitled"
     val now = System.currentTimeMillis()
-    db.insertDocumentIndexed(
+    db.insertDocument(
       DocumentEntity(
         documentId = id, title = resolvedTitle, sourceType = sourceType,
         sourceName = sourceName?.take(200), sourceUrl = sourceUrl?.take(2048), author = author?.take(300), publishedAt = null,

@@ -20,6 +20,10 @@ import androidx.compose.ui.graphics.Color
  */
 object ReaderWindow {
   var readerFocused by mutableStateOf(false)
+  /** Counts touches and keys; the reader lets the screen go dark when nothing comes for a while. */
+  val interactions = kotlinx.coroutines.flow.MutableStateFlow(0)
+  /** Volume keys turn pages while this is set. Returns false to leave the key to Android. */
+  var turnPage: ((forward: Boolean) -> Boolean)? = null
   /** Surface the focused reader is painting, or null outside focus. */
   var readerSurface by mutableStateOf<Color?>(null)
 }

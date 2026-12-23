@@ -1,0 +1,6 @@
+# Compiled ahead of time instead of on first use: opening the library and scrolling an article
+# are the moments a slow phone shows. Libraries bring their own profiles.
+HSPLcom/reader/app/**->**(**)**
+Lcom/reader/app/**;
+HSPLorg/commonmark/**->**(**)**
+Lorg/commonmark/**;

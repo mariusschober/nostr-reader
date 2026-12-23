@@ -263,34 +263,111 @@ pub fn focal_index(token_len: usize) -> usize {
 
 /// Split semantic text into narration sentences (TTS model: skip code).
 pub fn narrate_sentences(blocks: &[(&str, bool)]) -> Vec<String> {
-    // (text, is_code) pairs; code blocks skipped.
+    // (text, is_code) pairs; code blocks skipped. Same rule as the app's tts/Sentences.kt.
+    blocks.iter().filter(|(_, is_code)| !is_code).flat_map(|(text, _)| sentences(text)).collect()
+}
+
+/// Never the last word of a sentence.
+const TITLES: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "prof", "st", "vs", "cf", "ca", "approx", "bzw", "vgl", "hr", "fr", "gen", "sen", "rep",
+    "gov", "capt", "lt", "col", "sgt", "e.g", "i.e", "z.b", "d.h", "u.a", "u.s", "u.k", "v.a", "z.t", "sog", "ggf",
+    "evtl", "inkl", "bspw",
+];
+/// Only an abbreviation in front of a number: "No. 5", "S. 12".
+const COUNTED: &[&str] =
+    &["no", "nr", "art", "abs", "vol", "fig", "pp", "p", "s", "ch", "sec", "bd", "kap", "abb", "tab"];
+const STOPS: &str = ".!?…";
+const WIDE_STOPS: &str = "。！？";
+const CLOSERS: &str = "\"'”’»“‘«)]}›‹」』）】";
+
+fn is_stop(c: char) -> bool {
+    STOPS.contains(c) || WIDE_STOPS.contains(c)
+}
+
+fn sentences(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
-    for (text, is_code) in blocks {
-        if *is_code {
+    let mut start = 0;
+    let mut close = |end: usize| {
+        let part = &chars[start..end];
+        if part.iter().any(|c| !c.is_whitespace() && !is_stop(*c)) {
+            out.push(part.iter().collect::<String>().trim().to_string());
+        }
+        start = end;
+    };
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at] == '\n' {
+            close(at);
+        }
+        if !is_stop(chars[at]) {
+            at += 1;
             continue;
         }
-        let mut cur = String::new();
-        for ch in text.chars() {
-            cur.push(ch);
-            if matches!(ch, '.' | '!' | '?' | '\n') && cur.trim().len() > 1 {
-                let s = cur.trim().to_string();
-                if !s.is_empty() {
-                    out.push(s);
-                }
-                cur = String::new();
-            }
+        let mut end = at + 1;
+        while end < chars.len() && is_stop(chars[end]) {
+            end += 1;
         }
-        let s = cur.trim().to_string();
-        if !s.is_empty() {
-            out.push(s);
+        let wide = WIDE_STOPS.contains(chars[end - 1]);
+        let single = end - at == 1 && chars[at] == '.';
+        while end < chars.len() && CLOSERS.contains(chars[end]) {
+            end += 1;
         }
+        if wide || ends_here(&chars, at, end, single) {
+            close(end);
+        }
+        at = end;
     }
+    close(chars.len());
     out
+}
+
+fn ends_here(chars: &[char], stop: usize, end: usize, single: bool) -> bool {
+    if end < chars.len() && !chars[end].is_whitespace() {
+        return false;
+    }
+    let mut next = end;
+    while next < chars.len() && chars[next].is_whitespace() {
+        if chars[next] == '\n' {
+            return true;
+        }
+        next += 1;
+    }
+    let Some(following) = chars.get(next) else { return true };
+    if following.is_lowercase() {
+        return false;
+    }
+    if !single {
+        return true;
+    }
+    let mut from = stop;
+    while from > 0 && (chars[from - 1].is_alphanumeric() || chars[from - 1] == '.') {
+        from -= 1;
+    }
+    let word: String = chars[from..stop].iter().collect::<String>().to_lowercase();
+    let length = word.chars().count();
+    let number = length > 0 && word.chars().all(|c| c.is_ascii_digit());
+    !(TITLES.contains(&word.as_str())
+        || (COUNTED.contains(&word.as_str()) && following.is_ascii_digit())
+        || (length == 1 && word.chars().all(char::is_alphabetic))
+        || (length <= 2 && number && !following.is_ascii_digit()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_stop_is_not_always_an_end() {
+        let said = narrate_sentences(&[
+            ("Dr. Meyer paid 3.5 euros, z. B. on example.com. He left!\nReally? Yes.", false),
+            ("let x = 1.", true),
+        ]);
+        assert_eq!(
+            said,
+            ["Dr. Meyer paid 3.5 euros, z. B. on example.com.", "He left!", "Really?", "Yes."]
+        );
+    }
     use serde_json::Value;
 
     fn codec_fixture() -> Value {

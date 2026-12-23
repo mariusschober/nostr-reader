@@ -7,6 +7,9 @@ import com.reader.app.prefs.AgeFilter
 import com.reader.app.ui.Triage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 
@@ -26,7 +29,19 @@ data class LibrarySearchResult(val rows: List<SearchRow> = emptyList(), val hasM
  * Full bodies stay inside SQLite; result cursors contain metadata only.
  */
 class LibrarySearch(private val db: ReaderDb) {
-  fun observe(request: LibrarySearchRequest): Flow<LibrarySearchResult> {
+  /**
+   * Reading through a thousand articles takes a phone about a second; their titles take
+   * none. So the titles come first, and the hits in the text when they are found.
+   */
+  fun observe(request: LibrarySearchRequest): Flow<LibrarySearchResult> = flow {
+    if (!request.titlesOnly && request.text.isNotBlank()) {
+      val titles = results(request.copy(titlesOnly = true)).first()
+      if (titles.rows.isNotEmpty()) emit(titles)
+    }
+    emitAll(results(request))
+  }
+
+  private fun results(request: LibrarySearchRequest): Flow<LibrarySearchResult> {
     val terms = SearchTerms.parse(request.text)
     val args = mutableListOf<Any?>()
     fun pattern(term: String) = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -61,7 +76,7 @@ class LibrarySearch(private val db: ReaderDb) {
       "d.progressFraction, d.createdAt, 1.0 AS rank, ($titleHit) AS titleHit, NULL AS bodySnippet " +
       "FROM documents d WHERE ${where.joinToString(" AND ").ifBlank { "1" }} " +
       "ORDER BY titleHit DESC, d.createdAt DESC, d.documentId ASC LIMIT ?"
-    return db.search().searchFts(SimpleSQLiteQuery(sql, args.toTypedArray())).map {
+    return db.search().rows(SimpleSQLiteQuery(sql, args.toTypedArray())).map {
       LibrarySearchResult(it.take(limit), it.size > limit, SearchStatus.READY)
     }.flowOn(Dispatchers.IO)
   }

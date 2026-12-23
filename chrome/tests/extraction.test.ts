@@ -139,3 +139,13 @@ it("raises numbers and drops characters nobody can see", async () => {
   expect(box.textContent).toBe("x² H₂O 4th note¹² a2");
   expect(dropInvisible("Donau\u00addampf\ufeff\u0007\tx\n")).toBe("Donaudampf\tx\n");
 });
+
+describe("post titles", () => {
+  it("say who wrote what, without the site and the links", async () => {
+    const { postTitle } = await import("../src/providers/adapters.js");
+    expect(postTitle('(3) Ada Lovelace on X: "Notes on the engine https://t.co/abc" / X')).toBe("Ada Lovelace: Notes on the engine");
+    expect(postTitle('Ada on X: "https://t.co/abc" / X')).toBe("Ada");
+    expect(postTitle(`Ada on X: "${"word ".repeat(40)}" / X`)).toMatch(/^Ada: (word ?){10,18}…$/);
+    expect(postTitle("A long article / X")).toBe("A long article");
+  });
+});

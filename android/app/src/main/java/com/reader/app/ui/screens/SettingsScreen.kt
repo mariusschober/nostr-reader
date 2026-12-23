@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.reader.app.data.ChannelEntity
 import com.reader.app.prefs.ReaderSettings
@@ -57,6 +59,11 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
             com.reader.app.prefs.DisplayMode.STANDARD -> "Standard"
             com.reader.app.prefs.DisplayMode.MONOCHROME -> "E-ink & NXTPAPER"
           }) }) }
+      }
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Turn pages with the volume keys and by tapping the left or right edge", modifier = Modifier.weight(1f).padding(end = 12.dp))
+        Switch(settings.turnsPages(), { onSettingsChange(settings.copy(pageTurning = it)) },
+          modifier = Modifier.semantics { contentDescription = "Turn pages with volume keys and edges" })
       }
       HorizontalDivider(color = c.divider)
       TextButton(onClick = onLabels) { Text("Labels", style = MaterialTheme.typography.titleMedium) }
