@@ -213,7 +213,7 @@ class MainActivity : ComponentActivity() {
       // Playback truth comes from the service through one process-wide bus: the
       // Activity only observes it and sends commands.
       // Without the spoken position: a word must not redraw the whole interface.
-      val ttsPlayback by remember { TtsPlaybackBus.transport }.collectAsState(initial = TtsPlaybackBus.state.value.copy(cursor = null, index = 0, total = 0))
+      val ttsPlayback by remember { TtsPlaybackBus.transport }.collectAsState(initial = remember { TtsPlaybackBus.state.value.copy(cursor = null, index = 0, total = 0) })
       var readerMove by remember { mutableStateOf<MoveNotice?>(null) }
       val articleMoves = remember { ArticleMoves(db) }
       var readerMoving by remember { mutableStateOf(false) }
@@ -729,7 +729,7 @@ class MainActivity : ComponentActivity() {
           playerVisible = ttsPlayback.documentId == r.id && !ttsPlayback.ended,
           player = {
             if (ttsPlayback.documentId == r.id && !ttsPlayback.ended) {
-              val spoken by remember { TtsPlaybackBus.sentences }.collectAsState(initial = TtsPlaybackBus.state.value)
+              val spoken by remember { TtsPlaybackBus.sentences }.collectAsState(initial = remember { TtsPlaybackBus.state.value })
               TtsBar(spoken, com.reader.app.ui.theme.readerColors(settings.background),
                 onPrev = { ttsClient?.prev() },
                 onToggle = { if (ttsPlayback.playWhenReady) ttsClient?.pause() else ttsClient?.play() },
@@ -968,6 +968,8 @@ class MainActivity : ComponentActivity() {
     com.reader.app.ui.theme.ReaderWindow.interactions.value++
   }
 
+  // A public method of Activity; only the library's own override of it is marked as restricted.
+  @android.annotation.SuppressLint("RestrictedApi")
   override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
     val forward = when (event.keyCode) {
       android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> true
