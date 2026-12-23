@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 pub const READER_PROTOCOL: &str = "reader/2";
 pub const SYNC_WINDOW_DAYS: i64 = 10;
@@ -50,19 +50,53 @@ pub fn canonicalize(input: &str) -> String {
     out
 }
 
-/// Escape literal plain-text so it is never interpreted as markdown.
+/// Escape plain text so that Markdown shows exactly that text. Mirrors `escapePlainText` in the
+/// Chrome and Android cores; `text-v2.json` pins the result.
 pub fn escape_plain_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for ch in input.chars() {
-        match ch {
-            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '!' | '|' | '>' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            _ => out.push(ch),
+    input.split('\n').map(escape_line).collect::<Vec<_>>().join("\n")
+}
+
+fn escape_line(raw: &str) -> String {
+    // Markdown would take the indentation of a plain text for code.
+    let chars: Vec<char> = raw.trim_start_matches([' ', '\t']).chars().collect();
+    let gap = |at: usize| chars.get(at).map_or(true, |c| matches!(c, ' ' | '\t'));
+    let run = |mark: char| chars.iter().take_while(|c| **c == mark).count();
+    let digits = chars.iter().take_while(|c| c.is_ascii_digit()).count();
+    // The one character that would start a heading, quote, list, underline or rule.
+    let line_mark = match chars.first() {
+        Some('#') if run('#') <= 6 && gap(run('#')) => Some(0),
+        Some('>') => Some(0),
+        Some('+') if gap(1) => Some(0),
+        Some('-') if gap(1) || chars[1] == '-' => Some(0),
+        Some('=') if chars[run('=')..].iter().all(|c| matches!(c, ' ' | '\t')) => Some(0),
+        Some(_) if (1..=9).contains(&digits) && matches!(chars.get(digits), Some('.' | ')')) && gap(digits + 1) => Some(digits),
+        _ => None,
+    };
+    let mut out = String::with_capacity(raw.len() + 8);
+    for (at, c) in chars.iter().enumerate() {
+        let markup = match c {
+            '\\' | '`' | '*' | '[' | ']' | '~' => true,
+            '_' => !(at > 0 && is_letter_or_number(chars[at - 1]) && chars.get(at + 1).is_some_and(|c| is_letter_or_number(*c))),
+            '<' => chars.get(at + 1).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '!' | '/' | '?')),
+            '&' => starts_entity(&chars[at + 1..]),
+            _ => false,
+        };
+        if markup || line_mark == Some(at) {
+            out.push('\\');
         }
+        out.push(*c);
     }
     out
+}
+
+fn starts_entity(rest: &[char]) -> bool {
+    let name = if rest.first() == Some(&'#') { &rest[1..] } else { rest };
+    let length = name.iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+    (1..=32).contains(&length) && name.get(length) == Some(&';')
+}
+
+fn is_letter_or_number(c: char) -> bool {
+    matches!(c.general_category_group(), GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -283,6 +317,9 @@ mod tests {
             assert_eq!(canonicalize(canonical), canonical, "{name}");
             assert_eq!(document_id(canonical), vector["documentId"].as_str().unwrap(), "{name}");
             assert_eq!(word_count(canonical) as u64, vector["words"].as_u64().unwrap(), "{name}");
+        }
+        for escape in fixture["escapes"].as_array().unwrap() {
+            assert_eq!(escape_plain_text(escape["text"].as_str().unwrap()), escape["markdown"].as_str().unwrap());
         }
     }
 

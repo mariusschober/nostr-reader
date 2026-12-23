@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "protocol": "reader/2",
-  "about": "The canonical form of a text, its document id and its word count. Chrome, Android, Rust and Swift must agree on every line.",
+  "about": "The canonical form of a text, its document id and its word count: Chrome, Android, Rust and Swift must agree on every line. The escapes show how plain text becomes Markdown that displays exactly that text.",
   "vectors": [
     {
       "name": "golden",
@@ -149,6 +149,48 @@
       "canonicalMarkdown": "- one\n* two\n> three\n12. four\n3) five\n",
       "documentId": "f8b07c48e5bc62d7e9ac2fb094e7deeab94bbd3de901b20c3f65ee5406515ab9",
       "words": 5
+    }
+  ],
+  "escapes": [
+    {
+      "text": "Generic List<String> and <T>, a<b>c, </p>",
+      "markdown": "Generic List\\<String> and \\<T>, a\\<b>c, \\</p>"
+    },
+    {
+      "text": "x < y, 5 > 3, a <- b, <3",
+      "markdown": "x < y, 5 > 3, a <- b, <3"
+    },
+    {
+      "text": "AT&T, &lt; and &#39; and Q&A; done",
+      "markdown": "AT&T, \\&lt; and \\&#39; and Q\\&A; done"
+    },
+    {
+      "text": "snake_case_name, _private and __init__",
+      "markdown": "snake_case_name, \\_private and \\_\\_init\\_\\_"
+    },
+    {
+      "text": "2 * 3, `code`, [x](y), a\\b, ~5 to ~10",
+      "markdown": "2 \\* 3, \\`code\\`, \\[x\\](y), a\\\\b, \\~5 to \\~10"
+    },
+    {
+      "text": "1986. A great year\n2) two\n3.14 is pi",
+      "markdown": "1986\\. A great year\n2\\) two\n3.14 is pi"
+    },
+    {
+      "text": "# title\n#hashtag\n> quote\n- item\n+ item\n-5 degrees",
+      "markdown": "\\# title\n#hashtag\n\\> quote\n\\- item\n\\+ item\n-5 degrees"
+    },
+    {
+      "text": "word\n===\nword\n---\n- - -\na = b",
+      "markdown": "word\n\\===\nword\n\\---\n\\- - -\na = b"
+    },
+    {
+      "text": "    indented\n\tline",
+      "markdown": "indented\nline"
+    },
+    {
+      "text": "What? (Really!) – yes, 100%",
+      "markdown": "What? (Really!) – yes, 100%"
     }
   ]
 }

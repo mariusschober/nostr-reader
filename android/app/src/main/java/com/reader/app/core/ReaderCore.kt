@@ -55,15 +55,26 @@ object ReaderCore {
     }
   }
 
-  fun escapePlainText(input: String): String {
-    val specials = setOf('\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '!', '|', '>')
-    return buildString {
-      for (ch in input) {
-        if (ch in specials) append('\\')
-        append(ch)
-      }
-    }
-  }
+  // Characters that Markdown reads as markup. "<" and "&" matter as much as "*": without them
+  // "List<String>" was shown as "List".
+  private val markup = Regex("""[\\`*\[\]~]|_(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])_|<(?=[A-Za-z!/?])|&(?=#?[A-Za-z0-9]{1,32};)""")
+  private val lineMark = Regex("""^(?:#{1,6}(?=[ \t]|$)|>|[+-](?=[ \t]|$)|-(?=-)|=+[ \t]*$)""", RegexOption.MULTILINE)
+  private val lineNumber = Regex("""^([0-9]{1,9})([.)])(?=[ \t]|$)""", RegexOption.MULTILINE)
+  private val lineIndent = Regex("""^[ \t]+""", RegexOption.MULTILINE)
+
+  /** Text inside a line that must be shown exactly as written. */
+  fun escapeInline(text: String): String = markup.replace(text) { "\\" + it.value }
+
+  /** What would start a heading, quote, list, underline or rule at the start of a line. */
+  fun escapeLineStart(text: String): String = text
+    .replace(lineMark) { "\\" + it.value }
+    .replace(lineNumber) { it.groupValues[1] + "\\" + it.groupValues[2] }
+
+  /**
+   * Lines of plain text as Markdown that shows exactly them; their indentation would be taken for
+   * code. Mirrors `escapePlainText` in core.ts, pinned by text-v2.json.
+   */
+  fun escapePlainText(input: String): String = escapeLineStart(escapeInline(input.replace(lineIndent, "")))
 
   fun sha256Hex(bytes: ByteArray): String {
     val d = MessageDigest.getInstance("SHA-256").digest(bytes)

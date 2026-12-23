@@ -4,7 +4,7 @@ import DOMPurify from "dompurify";
 import Defuddle from "defuddle";
 import { Readability } from "@mozilla/readability";
 import TurndownService from "turndown";
-import { escapePlainText } from "../protocol/core.js";
+import { escapePlainText, escapeText } from "../protocol/core.js";
 import { focusOnArticle, readPageShape, stripFurniture, type PageShape } from "./furniture.js";
 import { normalizeStructure } from "./normalize.js";
 import type { SelectionSnapshot } from "./selection.js";
@@ -27,6 +27,7 @@ export interface CapturedDocument {
 // Lines end with a backslash, not two spaces: the canonical form strips
 // trailing spaces, which silently joined every hard-broken line.
 const turndown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced", bulletListMarker: "-", br: "\\" });
+turndown.escape = escapeText;
 turndown.addRule("reader-code", {
   filter: "pre",
   replacement: (_content, node) => {

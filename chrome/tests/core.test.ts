@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
-  canonicalize, documentId, wordCount, readingMinutes, focalIndex,
+  canonicalize, documentId, escapePlainText, wordCount, readingMinutes, focalIndex,
   rsvpFactor, syncSince, checkLimits, MAX_COMPRESSED_BYTES, MAX_EXPANDED_BYTES,
 } from "../src/protocol/core.js";
 import { decodeReaderGzip, deterministicGzip, READER_GZIP_HEADER } from "../src/protocol/codec.js";
@@ -73,6 +73,7 @@ describe("golden vector", () => {
       expect(await documentId(v.canonicalMarkdown), v.name).toBe(v.documentId);
       expect(wordCount(v.canonicalMarkdown), v.name).toBe(v.words);
     }
+    for (const v of fixture.escapes) expect(escapePlainText(v.text)).toBe(v.markdown);
   });
   it("trims a line with a very long run of spaces in linear time", () => {
     const line = `${" ".repeat(400_000)}x`;

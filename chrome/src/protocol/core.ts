@@ -58,8 +58,21 @@ export function canonicalize(input: string): string {
   return kept.join("\n") + "\n";
 }
 
+// Characters that Markdown reads as markup. "<" and "&" matter as much as "*": without them
+// "List<String>" reached the phone as "List", and "&amp;lt;" as "<".
+const MARKUP = /[\\`*[\]~]|_(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])_|<(?=[A-Za-z!/?])|&(?=#?[A-Za-z0-9]{1,32};)/gu;
+/** Would start a heading, quote, list, underline or rule, but only at the start of a line. */
+const LINE_MARK = /^(?:#{1,6}(?=[ \t]|$)|>|[+-](?=[ \t]|$)|-(?=-)|=+[ \t]*$)/gm;
+const LINE_NUMBER = /^(\d{1,9})([.)])(?=[ \t]|$)/gm;
+
+/** Text that must be shown exactly as written. Mirrored in ReaderCore.kt, pinned by text-v2.json. */
+export function escapeText(text: string): string {
+  return text.replace(MARKUP, "\\$&").replace(LINE_MARK, "\\$&").replace(LINE_NUMBER, "$1\\$2");
+}
+
+/** The same for whole lines of plain text, whose indentation Markdown would take for code. */
 export function escapePlainText(input: string): string {
-  return input.replace(/([\\`*_{}[\]()#+\-!|>])/g, "\\$1");
+  return escapeText(input.replace(/^[ \t]+/gm, ""));
 }
 
 export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
