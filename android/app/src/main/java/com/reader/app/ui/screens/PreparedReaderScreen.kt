@@ -403,11 +403,20 @@ fun PreparedReaderScreen(id: String, highlightId: String?, settings: ReaderSetti
     content = withContext(Dispatchers.Default) { nativeArticleText(value.projection, metrics.density, frame) }
     // The pictures follow the text by some seconds, so the article is often open before they are even announced.
     val asked = HashSet<String>()
+    var fetching: Job? = null
     db.pictures().observe(id).distinctUntilChanged().collect { known ->
       val pictures = shown(known)
       frame.arrived(pictures)
       val missing = known.filter { !it.stored && it.src in pictures }.map { it.src }
-      if (asked.addAll(missing)) launch(Dispatchers.IO) { app.pictures.fetchFor(id) }
+      if (asked.addAll(missing) && fetching?.isActive != true) fetching = launch(Dispatchers.IO) {
+        // A relay may need a moment, or fail once. Whoever is reading waits for the picture now.
+        for (pause in longArrayOf(0, 5, 15, 30, 60, 120)) {
+          delay(pause * 1000)
+          if (db.pictures().of(id).none { !it.stored }) break
+          runCatching { app.pictures.fetchFor(id) }.onFailure { if (it is CancellationException) throw it }
+        }
+      }
+    }
     }
   }
   // While this article is open, no other device moves the place where it is read. It is offered instead.

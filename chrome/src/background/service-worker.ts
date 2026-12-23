@@ -69,7 +69,8 @@ import {
 
 import { READER_3, validateHello, validateState, type Hello, type PicturesMessage } from "../protocol/reader3.js";
 import { applyState, describeKnown, forgetLibrary, knownArticle } from "./companion.js";
-import { closeWorkshopWhenIdle, picturesDueAt, preparePictures, sendDuePictures } from "./pictures.js";
+import { NEW_VERSION_ALARM, reloadIfNewer, watchFolder } from "./new-version.js";
+import { closeWorkshopWhenIdle, picturesDueAt, preparePictures, sendDuePictures, sendingPictures, workshopBusy } from "./pictures.js";
 
 interface PairingSession {
   request: PairingRequestV2;
@@ -372,11 +373,11 @@ async function hearDevice(payload: Record<string, unknown>, channelPubkey: strin
     const known = await peerHello(channelPubkey);
     if (!known || known.at < hello.at) await chrome.storage.local.set({ [PEER_KEY]: { channelPubkey, hello } });
     void sayHello().catch(() => undefined);
-    void deliverPictures().catch(() => undefined);
+    void deliverPictures(true).catch(() => undefined);
   } else if (payload["type"] === "state") await applyState(validateState(payload, Date.now()));
 }
 
-async function deliverPictures(): Promise<void> {
+async function deliverPictures(answered = false): Promise<void> {
   try {
     await sendDuePictures(async () => {
       const paired = await loadPairedChannelState();
@@ -387,7 +388,7 @@ async function deliverPictures(): Promise<void> {
         announce: async (message: PicturesMessage) => (await publishFreshPayload(paired.relays, seckey, paired.channelPubkey, message,
           Math.max(1, message.expiresAt - Math.floor(Date.now() / 1000)))).length >= RELAY_WRITE_QUORUM,
       };
-    });
+    }, answered);
   } finally { await restoreWorkAlarms(); }
 }
 
@@ -1385,6 +1386,13 @@ async function resumeDueTransfers(): Promise<void> {
   return retryRecovery;
 }
 
+/** Something saved in the last ten minutes still waits for a relay, or pictures are under way. What waits longer is kept on disk. */
+async function busySending(): Promise<boolean> {
+  const recent = Math.floor(Date.now() / 1000) - 600;
+  return sendingPictures() || await workshopBusy() ||
+    (await outboxAll()).some(item => item.status !== "failed" && item.status !== "awaiting_device" && item.createdAt > recent);
+}
+
 chrome.alarms.onAlarm.addListener(async (a) => {
   try {
     if (a.name === PAIRING_ALARM) await recoverPairingSessions();
@@ -1395,12 +1403,14 @@ chrome.alarms.onAlarm.addListener(async (a) => {
     }
     if (a.name === RETRY_ALARM) await resumeDueTransfers();
     if (a.name === PICTURES_ALARM) await deliverPictures();
+    if (a.name === NEW_VERSION_ALARM) await reloadIfNewer(busySending);
   } finally {
     await restoreWorkAlarms();
   }
 });
 // Evaluation/reload restores missing alarms from persisted work, without moving
 // existing deadlines. Startup also executes due work even with all UI closed.
+void watchFolder().catch(() => undefined);
 void trimStoredReceipts().then(cleanupDelivered).then(() => restoreWorkAlarms()).catch(() => undefined);
 
 chrome.runtime.onInstalled.addListener(() => {

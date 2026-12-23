@@ -536,8 +536,8 @@ describe("production publication and ACK interleavings", () => {
     await message({ kind: "reader-pictures-ready" }, workshopPage);
     await vi.waitFor(async () => expect((await pictureJobs())[0]!.nextAttemptAt).toBeGreaterThan(Date.now() / 1000 + 60));
     expect(slices()).toHaveLength(0);
+    // The answer itself releases them; nobody waits for the next regular attempt.
     incoming = [await fromPhone({ type: "hello", device: "0123456789abcdef", name: "Phone", kind: "android", version: "0.9.1", can: ["pictures-1"], at: Date.now() })];
-    await changePictureJob(workshop[0].documentId, { nextAttemptAt: 0 });
     await message({ kind: "reader-check-acks" }, trusted);
     await vi.waitFor(async () => expect(await pictureJobs()).toHaveLength(0));
     expect(slices()).toHaveLength(4); // two slices on two relays

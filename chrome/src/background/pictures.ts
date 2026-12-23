@@ -44,8 +44,12 @@ export async function preparePictures(documentId: string, markdown: string, tabI
   } catch (error) { await dropPictureJob(documentId); throw error; }
 }
 
+export async function workshopBusy(): Promise<boolean> {
+  return (await pictureJobs()).some(job => job.state === "preparing" && job.createdAt > nowSecs() - PREPARING_SECS);
+}
+
 export async function closeWorkshopWhenIdle(): Promise<void> {
-  if ((await pictureJobs()).some(job => job.state === "preparing" && job.createdAt > nowSecs() - PREPARING_SECS)) return;
+  if (await workshopBusy()) return;
   if (typeof chrome.offscreen !== "undefined" && await workshopOpen()) await chrome.offscreen.closeDocument();
 }
 
@@ -94,16 +98,23 @@ export interface PictureChannel {
   announce(message: PicturesMessage): Promise<boolean>;
 }
 
-let sending: Promise<void> | undefined;
+let sending: Promise<void> = Promise.resolve();
+let passes = 0;
+export const sendingPictures = (): boolean => passes > 0;
 
-export function sendDuePictures(channel: () => Promise<PictureChannel | undefined>): Promise<void> {
-  sending ??= (async () => {
+/**
+ * One pass after the other: what a caller has just learned must count, also when a pass is under way.
+ * [answered]: the phone has just said what it understands, so pictures that waited for that go now.
+ */
+export function sendDuePictures(channel: () => Promise<PictureChannel | undefined>, answered = false): Promise<void> {
+  passes += 1;
+  const pass = sending.then(async () => {
     for (const { documentId } of await pictureJobs()) {
       const job = await pictureJob(documentId);
       if (!job) continue;
       const now = nowSecs();
       if (job.expiresAt <= now || (job.state === "preparing" && job.createdAt + PREPARING_SECS <= now)) { await dropPictureJob(documentId); continue; }
-      if (job.state !== "ready" || job.nextAttemptAt > now) continue;
+      if (job.state !== "ready" || (job.nextAttemptAt > now && !(answered && job.attempts === 0))) continue;
       const open = await channel();
       if (!open) {
         // Not connected, or the phone has not said yet that it understands pictures.
@@ -127,6 +138,7 @@ export function sendDuePictures(channel: () => Promise<PictureChannel | undefine
       });
       if (told || job.attempts >= MAX_ATTEMPTS) await dropPictureJob(documentId);
     }
-  })().finally(() => { sending = undefined; });
-  return sending;
+  }).finally(() => { passes -= 1; });
+  sending = pass.catch(() => undefined);
+  return pass;
 }
