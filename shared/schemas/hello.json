@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DeviceHelloV3",
+  "description": "How a connected device introduces itself. `at` is Unix milliseconds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "type",
+    "device",
+    "name",
+    "kind",
+    "version",
+    "can",
+    "at"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "reader/3"
+    },
+    "type": {
+      "const": "hello"
+    },
+    "device": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "kind": {
+      "enum": [
+        "chrome",
+        "android"
+      ]
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 32
+    },
+    "can": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,31}$"
+      }
+    },
+    "at": {
+      "type": "integer",
+      "minimum": 1577836800000
+    }
+  }
+}

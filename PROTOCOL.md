@@ -2,7 +2,9 @@
 
 This is the authoritative wire contract for the repaired Reader transport. The
 document protocol is `reader/2`; the pairing protocol is `reader-pair/2`.
-Version 1 is intentionally not accepted as version 2.
+Version 1 is intentionally not accepted as version 2. Articles and receipts stay
+`reader/2`; `reader/3` adds the messages described under
+[Connected devices](#connected-devices-reader3) and changes nothing else.
 
 ## Fixed constants
 
@@ -277,6 +279,59 @@ transfer cannot reset a completed quorum or an exhausted retry ceiling.
 
 User-visible states remain distinct: `queued`, `relay accepted`, `awaiting
 device`, `delivered`, and `failed`.
+
+## Connected devices (`reader/3`)
+
+`reader/3` messages use the seal, wrap, sender check and seven-day life of
+`reader/2`. A device sends only `hello` to a peer that has not said hello
+itself, so a version from before `reader/3` never has to understand more. The
+rules are pinned by `shared/test-vectors/reader-v3.json` and the schemas
+`hello`, `pictures` and `state`.
+
+**`hello`** names the device (a random 64-bit id made on that device, a name, its
+kind and version) and lists what it can do: `pictures-1`, `avif`, `state-1`,
+`articles-1`. It is sent once a day, after an update and to a new peer.
+
+**`pictures`** announces the pictures of one article. They are recompressed to at
+most 960 pixels wide (AVIF, or WebP for a phone below Android 12), joined into
+one file of at most 1.5 MB, encrypted with AES-256-GCM under a key that travels
+only in this message, and cut into slices of 45,000 bytes. A slice is a public
+kind `30078` event with the tags `d` = `packId:index` and `expiration`, signed by a
+key that is used for this one package. The receiver asks for slices by author
+and `d`, on relays of its own connection only, and accepts them only if their
+signature, their length and the hash of the whole are right. A picture is
+known by the first 16 bytes of the SHA-256 of its address in the text. The text
+never waits for its pictures.
+
+**`state`** carries up to 100 changes `{kind, id, value, at, by}`. For every
+`(kind, id)` the change with the later `at` counts, and of two at the same
+millisecond the one from the greater device id, so all devices that have heard
+the same changes agree in whatever order they came. A device that changes
+something it has heard of uses a time later than the one it replaces.
+
+| Kind | Id | Value |
+|---|---|---|
+| `article` | document id | title and address |
+| `place` | document id | `inbox`, `priority`, `later`, `archived`, `deleted` |
+| `progress` | document id | thousandths read, block and offset |
+| `marks` | document id | number of highlights (for Chrome) |
+| `label` | document id `/` normalized label | the label as written, or null once removed |
+| `highlight` | highlight id | position, quotation, colour, importance, or null once removed |
+
+A phone tells Chrome `article`, `place`, `progress` and `marks`; two phones tell
+each other everything but `marks`. `deleted` archives the article on the other
+phone and never deletes it there. After five days of silence, or towards a new
+device, everything of the last 90 days is said again, because relays forget
+after seven.
+
+**Two phones.** One phone takes Chrome's part in `reader-pair/2` and shows the
+code. Its capabilities contain `reader-phone`, which older versions ignore; the
+fields named `chromeDevicePubkey` then hold the key of that phone. Each side has a
+key made for this connection. To a peer with `articles-1` a phone sends the
+articles saved after the connection was made, and its earlier library when the
+reader asks for it, as `reader/2` manifests and chunks, and receives the same
+receipts Chrome does. An article from a phone does not return to the Inbox of a
+phone that has it already.
 
 ## Retry and recovery
 

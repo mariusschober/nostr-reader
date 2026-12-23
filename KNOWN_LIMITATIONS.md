@@ -29,5 +29,17 @@ by a later scoped result; older checks are historical.
 - Encrypted backup/restore (`.readerbackup`, PBKDF2-HMAC-SHA256 + AES-256-GCM) preserves documents (including `finishedAt`), highlights, and v13 labels; pairing keys are intentionally excluded so re-pairing is required on a new device. Plaintext Markdown and Obsidian ZIP exports (with sanitized article label YAML tags) remain one-way.
 - Android compiles and targets **SDK 35**, enables R8 minification for release builds, builds Play App Bundles (`bundleRelease`), and passes `readelf` 16 KB (`0x4000`) ELF alignment checks across all 12 bundled `.so` libraries. Play App Signing upload keystore and store listing submission remain pending.
 - Verification runs locally. See the [release checklist](docs/STORE_RELEASE_CHECKLIST.md) for build and test commands.
-- NIP-44 has no forward secrecy. Relays can observe routing keys, IP, timing and sizes (NIP-40 wrapper expiration tags are now jittered to preserve NIP-59 timestamp obfuscation). Blossom (`reader-blossom/1`) encrypted blob codecs, BUD-02 HTTP upload/download clients, and Android SSRF-guarded ciphertext disk cache are implemented and unit-tested on Chrome and Android; wiring inline article image offload into the Chrome capture pipeline remains opt-in v1.1 work.
-- Remaining engineering backlog (v1.1+): replacing pure-Java `Secp256k1.kt` with native `libsecp256k1`, replacing Chrome's `nostr-tools` internal socket/auth hooks with a standalone WebSocket client, bidirectional multi-device state sync, Firefox/Safari extensions, and finishing the macOS/iOS UniFFI client.
+- NIP-44 has no forward secrecy. Relays can observe routing keys, IP, timing and sizes (NIP-40 wrapper expiration tags are now jittered to preserve NIP-59 timestamp obfuscation). Blossom (`reader-blossom/1`) encrypted blob codecs, BUD-02 HTTP upload/download clients, and Android SSRF-guarded ciphertext disk cache are implemented and unit-tested on Chrome and Android. Pictures of articles travel over the relays instead (see below); the Blossom upload is not used.
+- Remaining engineering backlog (v1.1+): replacing pure-Java `Secp256k1.kt` with native `libsecp256k1`, replacing Chrome's `nostr-tools` internal socket/auth hooks with a standalone WebSocket client, Firefox/Safari extensions, and finishing the macOS/iOS UniFFI client.
+
+## Pictures and connected devices (`reader/3`)
+
+- **Not tested on a device or a real relay yet:** pictures, two-way sync and the connection between two phones have passed unit tests with real databases and simulated relays, and a browser test on the Chrome side. Whether all six default relays keep the picture slices (events of about 61 KB from a key they have never seen) has not been measured. Two of up to three relays have to accept each one.
+- Chrome needs access to the servers of a page's pictures. Without the optional permission (Settings) it sends only those it can read from the open page. At most 40 pictures and 1.5 MB go with one article. Animations become still pictures.
+- Pictures that were not fetched within seven days are gone from the relays. The text then shows their descriptions.
+- One Chrome is connected with one phone at a time. A phone can be connected with several browsers and phones.
+- Phones pass new articles on to each other. A phone that is connected only through a third one does not hear of labels, highlights or places from before that connection was made, apart from the last 90 days.
+- Of two changes to the same thing the later one counts, by the clocks of the devices. A clock that is far ahead wins until the others catch up. Changes dated more than a day into the future are refused.
+- A highlight removed on one phone is removed on all of them. A highlight of more than 12 KB stays on the phone it was made on.
+- An article deleted on one phone is archived on the others.
+- Review dates and the reading history are not shared between phones; the encrypted backup carries them.

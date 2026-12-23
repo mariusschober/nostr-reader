@@ -56,7 +56,7 @@ Actual screenshots from the final September 9 Android QA build on a TCL T807D, u
 ### Read on Android
 
 - Organize articles into **Inbox**, **Priority**, and **Later**, with estimated reading time and saved progress. **Archive** has its own destination beside the Add button.
-- Native text rendering, links, selection handles, and normal Android Copy / Share actions. Images are represented by descriptions; remote article images are not fetched.
+- Native text rendering, links, selection handles, and normal Android Copy / Share actions. Pictures are shown in the text and open full screen with a tap. They come compressed to about a fifteenth of their size and encrypted over the same relays as the text; choose Wi-Fi only, always, or text only in Settings.
 - Five bundled typefaces: Newsreader, Crimson Pro, Asul, Atkinson Hyperlegible, and ABeeZee. Adjust size, margins, and **Follow system / Paper / Soft / Ink / Black** backgrounds.
 - **Listen** uses the system-default Android speech engine and its configured voice. **Speed** offers word-by-word RSVP reading with adjustable pace. Reading modes share semantic positions within the current article part.
 - Import text through Android sharing, paste, or supported local files as well as the Chrome transport. Markdown and semantic HTML retain formatting and ordinary tables; wide tables open in a sideways-scrollable reading view. Already-flattened imports need reimport to recover formatting.
@@ -72,6 +72,11 @@ Actual screenshots from the final September 9 Android QA build on a TCL T807D, u
 - To remove several highlights, long-press a quote, then tap individual checkboxes or **Select all**. This includes off-screen results and respects search and **Important**. Clear both filters first to select the entire library. Tap **Remove** and confirm the count for a batch. **Undo** is available while the notice is visible. Articles stay in your library.
 - Long-press articles to select several and archive or unarchive them together, with Undo. Permanent deletion remains an explicit single-article action inside Archive.
 - Saved highlights and review history survive permanent deletion of the source article. The retained quote shows its source title and identifies when the local source is gone.
+
+### Read across devices
+
+- Read on where you stopped: connect a second phone in **Settings → Connect another phone**. New articles, reading positions, lists, labels and highlights then stay the same on both. **Send my library** adds what was there before, over Wi-Fi.
+- Chrome shows whether a page is on your phone already and how far you read it.
 
 ### Finish and move on
 
@@ -107,7 +112,7 @@ A `pair-response → pair-ack → pair-complete` exchange binds both endpoints t
 
 ### Encryption and message format
 
-The application protocols are `reader-pair/2` and `reader/2`:
+The application protocols are `reader-pair/2` and `reader/2` for articles, and `reader/3` for what connected devices tell each other:
 
 | Layer | Implementation |
 | --- | --- |
