@@ -82,8 +82,11 @@ class LibrarySync(
       val places = dao.states("place").associateBy { it.id }
       val progress = dao.states("progress").associateBy { it.id }
       val marks = dao.states("marks").associateBy { it.id }
+      val fromPhones = dao.fromPhones().toHashSet()
       for (article in articles.values) {
         val id = article.documentId
+        // Another phone sent it and has yet to say where it belongs. The Inbox is no decision of this one.
+        if (id in fromPhones && id !in places && article.list == "inbox") continue
         if (id !in known) record(null, "article", id, buildJsonObject {
           put("title", article.title.take(500))
           put("url", article.sourceUrl?.takeIf { it.length <= 2000 && (it.startsWith("https://") || it.startsWith("http://")) })
@@ -148,6 +151,7 @@ class LibrarySync(
     var seq = dao.lastSeq()
     for (entry in entries) {
       if (entry.kind == "marks") continue
+      if (entry.kind == "article") dao.backdate(entry.id, entry.at, source)
       if (entry.kind == "highlight" && entry.value !is JsonNull && decode(entry.value.toString())?.valid() != true) continue
       val old = dao.state(entry.kind, entry.id)
       if (old != null && !Reader3.isNewer(entry.at, entry.by, old.at, old.by)) continue
@@ -165,6 +169,9 @@ class LibrarySync(
   private suspend fun showWaiting() {
     for (row in dao.unapplied()) if (show(row)) dao.putState(row.copy(applied = true))
   }
+
+  /** An article came from another phone, perhaps after what that phone said about it. */
+  suspend fun arrived(documentId: String) { dao.state("article", documentId)?.let { dao.backdate(documentId, it.at) } }
 
   /** An article sent once more is wanted in the Inbox, whatever another device did with it earlier. */
   suspend fun sentAgain(documentId: String) {

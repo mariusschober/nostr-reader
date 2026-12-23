@@ -124,6 +124,7 @@ class ReaderSyncSession(private val applicationContext: Context) {
         com.reader.app.capture.CaptureRepository(db).purgeHistory(now)
       }
       val pairingRetryNeeded = PairingCoordinator(applicationContext, db, keys, relays).processDue()
+      for (id in db.links().superseded()) { db.channels().revoke(id, System.currentTimeMillis()); runCatching { keys.deleteChannelKey(id) } }
       val channels = db.channels().active()
       Log.i("NostrReaderSync", "activeChannels=${channels.size}")
       val app = applicationContext as com.reader.app.ReaderApp
@@ -171,6 +172,8 @@ class ReaderSyncSession(private val applicationContext: Context) {
         }
       }
       if (PictureStore.allowed(applicationContext)) app.pictures.fetchDue()
+      // An article that came through one connection goes on through the others.
+      if (channels.size > 1 && channels.any { db.links().peer(it.channelId)?.app == true } && tellDevices(app)) ackRetryNeeded = true
       // Incomplete history coverage (budget-limited, not failed) is health
       // info, not a transport failure: it resumes on the next periodic run
       // without busy-looping retry. Only transport/ACK failures retry now.
@@ -238,7 +241,10 @@ class ReaderSyncSession(private val applicationContext: Context) {
                     for (ev in intakeQueue) {
                       try {
                         val intake = tm.ingestForSync(ev, ch.channelId, ch.trustedSenderPubkey, seckey, { heard.trySend(Unit) }) { lease.check(db) }
-                        if (intake != null) ackSignals.trySend(Unit)
+                        if (intake != null) {
+                          ackSignals.trySend(Unit)
+                          if (channels.size > 1) TellDevicesWorker.schedule(applicationContext)
+                        }
                       } catch (error: CancellationException) { throw error }
                       catch (_: Exception) { }
                     }
@@ -409,6 +415,26 @@ class TellDevicesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     fun schedule(ctx: Context) = WorkManager.getInstance(ctx).enqueueUniqueWork("reader-tell", ExistingWorkPolicy.REPLACE,
       OneTimeWorkRequestBuilder<TellDevicesWorker>().setInitialDelay(20, TimeUnit.SECONDS)
         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+  }
+}
+
+/** The library for another phone, which can take many minutes. Only without a data limit. */
+class SendLibraryWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+  override suspend fun doWork(): Result {
+    val until = System.currentTimeMillis() + 8 * 60_000
+    while (System.currentTimeMillis() < until) {
+      val waiting = try { tellDevices(applicationContext as com.reader.app.ReaderApp) } catch (error: CancellationException) { throw error } catch (_: Exception) { true }
+      if (!waiting) return Result.success()
+      // Relays take a limited number of messages a minute from one address.
+      kotlinx.coroutines.delay(20_000)
+    }
+    return if (runAttemptCount < 20) Result.retry() else Result.success()
+  }
+
+  companion object {
+    fun schedule(ctx: Context) = WorkManager.getInstance(ctx).enqueueUniqueWork("reader-library", ExistingWorkPolicy.REPLACE,
+      OneTimeWorkRequestBuilder<SendLibraryWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()).build())
   }
 }
 

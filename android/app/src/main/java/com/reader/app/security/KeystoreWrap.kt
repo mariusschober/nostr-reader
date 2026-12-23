@@ -46,7 +46,7 @@ open class KeystoreWrap(ctx: Context) {
     return gen.generateKey()
   }
 
-  fun sealChannelKey(channelId: String, seckey: ByteArray) {
+  open fun sealChannelKey(channelId: String, seckey: ByteArray) {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, keyForSealing())
     val ct = cipher.doFinal(seckey)

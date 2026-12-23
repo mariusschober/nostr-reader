@@ -124,7 +124,7 @@ fun PairingScreen(
 
   Scaffold(containerColor = c.background) { pad ->
     Column(Modifier.padding(pad).fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-      Text("Pair Chrome", fontFamily = ReaderFonts.Ui, fontSize = 20.sp, color = c.text)
+      Text("Scan a code", fontFamily = ReaderFonts.Ui, fontSize = 20.sp, color = c.text)
       Spacer(Modifier.height(4.dp))
       if (review != null && reviewText != null) {
         PairingReview(
@@ -140,7 +140,7 @@ fun PairingScreen(
           modifier = Modifier.fillMaxWidth().weight(1f),
         )
       } else {
-        Text("Point at the code in the Reader extension", fontFamily = ReaderFonts.Ui, fontSize = 14.sp, color = c.secondary)
+        Text("Point at the code in the Reader extension, or on your other phone", fontFamily = ReaderFonts.Ui, fontSize = 14.sp, color = c.secondary)
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().weight(1f)) {
           if (cameraPermissionGranted) {
@@ -203,7 +203,7 @@ private fun PairingReview(
     Text("Review connection", fontFamily = ReaderFonts.Ui, fontSize = 18.sp)
     Spacer(Modifier.height(8.dp))
     Text(
-      "Chrome device ${request.chromeDevicePubkey.take(12)}… is asking to create a private Reader channel.",
+      "${if (request.fromPhone) "Another phone" else "Chrome"} (${request.chromeDevicePubkey.take(12)}…) is asking to create a private Reader channel.",
       fontFamily = ReaderFonts.Ui,
       fontSize = 14.sp,
     )

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 14,
-    "identityHash": "35f2ae07ed4aceb2e02f9dfbac037294",
+    "identityHash": "2413d0211be5d6412b1bc82249d27797",
     "entities": [
       {
         "tableName": "documents",
@@ -1095,6 +1095,69 @@
         "foreignKeys": []
       },
       {
+        "tableName": "sent_articles",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`channelId` TEXT NOT NULL, `documentId` TEXT NOT NULL, `library` INTEGER NOT NULL, `state` TEXT NOT NULL, `transferId` TEXT, `sentAt` INTEGER NOT NULL, `expiresAt` INTEGER NOT NULL, `picturesAt` INTEGER NOT NULL, PRIMARY KEY(`channelId`, `documentId`))",
+        "fields": [
+          {
+            "fieldPath": "channelId",
+            "columnName": "channelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "documentId",
+            "columnName": "documentId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "library",
+            "columnName": "library",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "transferId",
+            "columnName": "transferId",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "sentAt",
+            "columnName": "sentAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expiresAt",
+            "columnName": "expiresAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "picturesAt",
+            "columnName": "picturesAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "channelId",
+            "documentId"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
         "tableName": "capture_requests",
         "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`requestId` TEXT NOT NULL, `originalUrl` TEXT NOT NULL, `normalizedUrl` TEXT NOT NULL, `subjectTitle` TEXT, `sourceType` TEXT NOT NULL, `state` TEXT NOT NULL, `documentId` TEXT, `resolvedUrl` TEXT, `title` TEXT, `errorCode` TEXT, `errorMessage` TEXT, `attemptCount` INTEGER NOT NULL, `nextAttemptAt` INTEGER, `generation` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`requestId`))",
         "fields": [
@@ -1806,7 +1869,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '35f2ae07ed4aceb2e02f9dfbac037294')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2413d0211be5d6412b1bc82249d27797')"
     ]
   }
 }

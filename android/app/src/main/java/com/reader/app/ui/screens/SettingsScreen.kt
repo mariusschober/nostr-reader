@@ -24,6 +24,7 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
   onSignerInfo: () -> Unit, onSettingsChange: (ReaderSettings) -> Unit,
   syncHealth: com.reader.app.data.SyncHealthEntity?, syncing: Boolean, onSync: () -> Unit,
   libraryStats: LibraryStats? = null, onLabels: () -> Unit = {}, onConnect: () -> Unit = {},
+  onInvite: () -> Unit = {}, onSendLibrary: (String) -> Unit = {},
   onEncryptedBackup: (String) -> Unit = {}, onEncryptedRestore: (String) -> Unit = {}, onObsidianExport: () -> Unit = {},
 ) {
   BackHandler(onBack = onBack)
@@ -78,13 +79,27 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
       TextButton(onClick = onLabels) { Text("Labels", style = MaterialTheme.typography.titleMedium) }
       HorizontalDivider(color = c.divider)
       Text("Connected devices", style = MaterialTheme.typography.titleMedium)
-      if (channels.isEmpty()) Text("Connect Chrome to send articles from your computer.", color = c.secondary)
-      channels.forEachIndexed { i, channel -> Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Chrome${if (channels.size > 1) " ${i+1}" else ""}", modifier = Modifier.weight(1f))
-        TextButton(onClick = { disconnect = channel.channelId }) { Text("Disconnect") }
-      } }
-      Row {
-        TextButton(onClick = onConnect) { Text("Connect Chrome") }
+      if (channels.isEmpty()) Text("Connect Chrome to send articles from your computer, or another phone to read on where you stopped.", color = c.secondary)
+      val links = remember { com.reader.app.data.ReaderDb.get(context).links() }
+      val peers by remember { links.observePeers() }.collectAsState(emptyList())
+      channels.forEachIndexed { i, channel ->
+        val peer = peers.firstOrNull { it.channelId == channel.channelId }
+        val name = peer?.name?.takeIf { it.isNotBlank() } ?: if (peer?.app == true) "Phone" else "Chrome${if (channels.size > 1) " ${i+1}" else ""}"
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(name, modifier = Modifier.weight(1f))
+          TextButton(onClick = { disconnect = channel.channelId }) { Text("Disconnect") }
+        }
+        if (peer?.app == true) {
+          val waiting by remember(channel.channelId) { links.observeWaitingArticles(channel.channelId) }.collectAsState(0)
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (waiting > 0) "$waiting articles still to send" else "New articles go there by themselves.", color = c.secondary, modifier = Modifier.weight(1f))
+            TextButton(onClick = { onSendLibrary(channel.channelId) }) { Text("Send my library") }
+          }
+        }
+      }
+      FlowRow {
+        TextButton(onClick = onConnect) { Text("Scan a code") }
+        TextButton(onClick = onInvite) { Text("Connect another phone") }
         TextButton(enabled = !syncing, onClick = onSync) { Text(if (syncing) "Checking…" else "Check for articles") }
       }
       HorizontalDivider(color = c.divider)
@@ -116,8 +131,8 @@ data class LibraryStats(val total: Int = 0, val weekMinutes: Int = 0, val weekFi
     }
   }
   if (appearance) AppearanceSheet(settings, onSettingsChange) { appearance = false }
-  disconnect?.let { id -> AlertDialog(onDismissRequest = { disconnect = null }, title = { Text("Disconnect Chrome?") },
-    text = { Text("This Chrome connection will no longer send articles to Reader. Saved articles and highlights stay on this device. Reconnect with a new code to resume sending.") },
+  disconnect?.let { id -> AlertDialog(onDismissRequest = { disconnect = null }, title = { Text("Disconnect this device?") },
+    text = { Text("Nothing more is sent or received through this connection. Saved articles and highlights stay on this device. Reconnect with a new code to resume.") },
     confirmButton = { TextButton(onClick = { disconnect = null; onRevokeChannel(id) }) { Text("Disconnect") } },
     dismissButton = { TextButton(onClick = { disconnect = null }) { Text("Keep connected") } }) }
   passphraseMode?.let { mode ->

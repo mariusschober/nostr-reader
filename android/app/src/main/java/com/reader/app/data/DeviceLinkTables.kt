@@ -62,6 +62,19 @@ data class SyncStateEntity(
   val applied: Boolean,
 )
 
+/** An article this phone passes on to another one. */
+@Entity(tableName = "sent_articles", primaryKeys = ["channelId", "documentId"])
+data class SentArticleEntity(
+  val channelId: String, val documentId: String,
+  /** Part of the library from before the connection, which waits for a network without a data limit. */
+  val library: Boolean,
+  /** waiting, sent, received (it says so itself) or refused. */
+  val state: String = "waiting",
+  val transferId: String? = null, val sentAt: Long = 0, val expiresAt: Long = 0,
+  /** When its pictures were handed over; 0 while they were not. */
+  val picturesAt: Long = 0,
+)
+
 data class SyncedArticle(
   val documentId: String, val title: String, val sourceUrl: String?, val list: String,
   val progressBlockId: String?, val progressCharOffset: Int, val progressFraction: Float,
@@ -85,6 +98,40 @@ interface DeviceLinkDao {
   @Query("DELETE FROM outgoing WHERE id = :id") suspend fun dropOutgoing(id: Long)
   @Query("DELETE FROM outgoing WHERE channelId = :channelId AND topic = :topic") suspend fun dropOutgoing(channelId: String, topic: String)
   @Query("DELETE FROM outgoing WHERE expiresAt <= :nowSecs") suspend fun purgeOutgoing(nowSecs: Long)
+
+  @Query("SELECT COUNT(*) FROM outgoing WHERE channelId = :channelId AND topic = :topic") suspend fun waitingOutgoing(channelId: String, topic: String): Int
+
+  /** What was saved here after the connection was made and did not come through it. */
+  @Query("INSERT OR IGNORE INTO sent_articles (channelId, documentId, library, state, sentAt, expiresAt, picturesAt) SELECT :channelId, documentId, 0, 'waiting', 0, 0, 0 FROM documents WHERE createdAt > :since AND documentId NOT IN (SELECT documentId FROM transfer_outcomes WHERE channelId = :channelId AND status != 'rejected')")
+  suspend fun offerNew(channelId: String, since: Long)
+  /** All the rest, except what the other phone has told of itself, or deleted. */
+  @Query("INSERT OR IGNORE INTO sent_articles (channelId, documentId, library, state, sentAt, expiresAt, picturesAt) SELECT :channelId, documentId, 1, 'waiting', 0, 0, 0 FROM documents WHERE documentId NOT IN (SELECT documentId FROM transfer_outcomes WHERE channelId = :channelId AND status != 'rejected') AND documentId NOT IN (SELECT id FROM sync_state WHERE (kind = 'article' AND source = :channelId) OR (kind = 'place' AND value = '\"deleted\"'))")
+  suspend fun offerLibrary(channelId: String)
+  /** The relays have forgotten it, no receipt came, and the other phone has been there since. */
+  @Query("UPDATE sent_articles SET state = 'waiting' WHERE channelId = :channelId AND state = 'sent' AND expiresAt <= :nowSecs AND sentAt < :heardAt")
+  suspend fun offerAgain(channelId: String, nowSecs: Long, heardAt: Long)
+  @Query("SELECT s.* FROM sent_articles s JOIN documents d ON d.documentId = s.documentId WHERE s.channelId = :channelId AND s.state = 'waiting' AND (s.library = 0 OR :unmetered) ORDER BY s.library, d.createdAt DESC LIMIT 1")
+  suspend fun nextArticle(channelId: String, unmetered: Boolean): SentArticleEntity?
+  @Query("SELECT * FROM sent_articles WHERE channelId = :channelId AND documentId = :documentId") suspend fun sent(channelId: String, documentId: String): SentArticleEntity?
+  @Query("SELECT * FROM sent_articles s WHERE channelId = :channelId AND state IN ('sent', 'received') AND picturesAt = 0 AND EXISTS (SELECT 1 FROM pictures p WHERE p.documentId = s.documentId) AND NOT EXISTS (SELECT 1 FROM pictures p WHERE p.documentId = s.documentId AND (p.stored = 0 OR p.addedAt > :before)) LIMIT :limit")
+  suspend fun picturesToSend(channelId: String, before: Long, limit: Int): List<SentArticleEntity>
+  @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putSent(value: SentArticleEntity)
+  @Query("SELECT COUNT(*) FROM sent_articles WHERE channelId = :channelId AND state = 'waiting'") fun observeWaitingArticles(channelId: String): Flow<Int>
+  @Query("DELETE FROM sent_articles WHERE channelId NOT IN (SELECT channelId FROM channels WHERE revokedAt IS NULL)") suspend fun forgetSent()
+  @Query("SELECT EXISTS(SELECT 1 FROM channels c JOIN peers p ON p.channelId = c.channelId WHERE p.kind = 'android' AND c.trustedSenderPubkey = :sender AND c.receiverPubkey = :receiver)")
+  suspend fun appOf(sender: String, receiver: String): Boolean
+  /** The same phone connected once more: only the latest connection counts. */
+  @Query("SELECT c.channelId FROM channels c JOIN peers p ON p.channelId = c.channelId WHERE c.revokedAt IS NULL AND c.state = 'active' AND p.kind = 'android' AND EXISTS (SELECT 1 FROM channels n JOIN peers q ON q.channelId = n.channelId WHERE n.revokedAt IS NULL AND n.state = 'active' AND q.kind = 'android' AND q.device = p.device AND n.createdAt > c.createdAt)")
+  suspend fun superseded(): List<String>
+
+  /** Everything known about one article, its labels and highlights included. */
+  @Query("SELECT * FROM sync_state WHERE (kind IN ('article', 'place', 'progress') AND id = :id) OR (kind = 'label' AND id LIKE :id || '/%') OR (kind = 'highlight' AND id IN (SELECT id FROM highlights WHERE documentId = :id))")
+  suspend fun statesOf(id: String): List<SyncStateEntity>
+  @Query("SELECT t.documentId FROM transfer_outcomes t JOIN peers p ON p.channelId = t.channelId WHERE p.kind = 'android' AND t.status = 'stored'") suspend fun fromPhones(): List<String>
+  /** An article from another phone is as old as it is there. */
+  @Query("UPDATE documents SET createdAt = :at, capturedAt = MIN(capturedAt, :at) WHERE documentId = :id AND createdAt > :at AND documentId IN (SELECT t.documentId FROM transfer_outcomes t WHERE t.channelId = :source AND t.status = 'stored')")
+  suspend fun backdate(id: String, at: Long, source: String)
+  @Query("UPDATE documents SET createdAt = :at, capturedAt = MIN(capturedAt, :at) WHERE documentId = :id AND createdAt > :at") suspend fun backdate(id: String, at: Long)
 
   @Query("SELECT * FROM sync_state WHERE kind = :kind AND id = :id") suspend fun state(kind: String, id: String): SyncStateEntity?
   @Query("SELECT * FROM sync_state WHERE kind = :kind") suspend fun states(kind: String): List<SyncStateEntity>
@@ -135,6 +182,7 @@ interface PictureDao {
 }
 
 internal fun createDeviceLinkTables(db: SupportSQLiteDatabase) {
+  db.execSQL("CREATE TABLE IF NOT EXISTS sent_articles (channelId TEXT NOT NULL, documentId TEXT NOT NULL, library INTEGER NOT NULL, state TEXT NOT NULL, transferId TEXT, sentAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL, picturesAt INTEGER NOT NULL, PRIMARY KEY(channelId, documentId))")
   db.execSQL("CREATE TABLE IF NOT EXISTS peers (channelId TEXT NOT NULL PRIMARY KEY, device TEXT, name TEXT, kind TEXT, can TEXT NOT NULL, helloAt INTEGER NOT NULL, heardAt INTEGER NOT NULL, saidAt INTEGER NOT NULL, saidVersion TEXT, sentSeq INTEGER NOT NULL)")
   db.execSQL("CREATE TABLE IF NOT EXISTS outgoing (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, channelId TEXT NOT NULL, topic TEXT NOT NULL, payload TEXT NOT NULL, createdAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL, acceptedRelaysJson TEXT NOT NULL, attempts INTEGER NOT NULL, nextAttemptAt INTEGER NOT NULL)")
   db.execSQL("CREATE INDEX IF NOT EXISTS index_outgoing_channelId ON outgoing (channelId)")

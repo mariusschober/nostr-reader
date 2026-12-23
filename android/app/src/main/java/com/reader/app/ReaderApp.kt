@@ -27,7 +27,10 @@ open class ReaderApp : Application() {
       .joinToString("") { "%02x".format(it) }.also { own.edit().putString("id", it).commit() }
     com.reader.app.sync.DeviceLink(db, com.reader.app.sync.LibrarySync(db, device, openArticle = { openArticle }), device,
       android.os.Build.MODEL ?: "Android", packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(),
-      setOfNotNull("pictures-1", "avif".takeIf { android.os.Build.VERSION.SDK_INT >= 31 }, "state-1"))
+      setOfNotNull("pictures-1", "avif".takeIf { android.os.Build.VERSION.SDK_INT >= 31 }, "state-1", com.reader.app.sync.ArticleSender.CAPABILITY),
+      articles = com.reader.app.sync.ArticleSender(db,
+        unmetered = { com.reader.app.sync.PictureStore.allowed(this, com.reader.app.prefs.PictureLoading.WIFI) },
+        picturesAllowed = { com.reader.app.sync.PictureStore.allowed(this) }, picture = pictures::file))
   }
   suspend fun deleteArticle(id: String) {
     progress.discard(id)

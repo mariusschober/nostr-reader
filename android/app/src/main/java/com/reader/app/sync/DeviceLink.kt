@@ -1,6 +1,7 @@
 package com.reader.app.sync
 
 import androidx.room.withTransaction
+import com.reader.app.core.ReaderCore
 import com.reader.app.data.*
 import com.reader.app.nostr.*
 import kotlinx.coroutines.*
@@ -14,6 +15,7 @@ class DeviceLink(
   private val db: ReaderDb, val library: LibrarySync,
   private val device: String, private val name: String, private val version: String, private val can: Set<String>,
   private val clock: () -> Long = System::currentTimeMillis,
+  val articles: ArticleSender = ArticleSender(db, clock),
 ) {
   private val dao = db.links()
   private val sending = Mutex()
@@ -21,6 +23,10 @@ class DeviceLink(
   /** Inside the transaction that records the message as read. Throws IllegalArgumentException for a message that breaks the rules. */
   suspend fun receive(channelId: String, payload: JsonObject) {
     val now = clock()
+    if (payload["protocol"]?.jsonPrimitive?.contentOrNull == ReaderCore.READER_PROTOCOL) {
+      db.channels().byId(channelId)?.let { articles.receipt(it, payload) }
+      return
+    }
     when (payload["type"]?.jsonPrimitive?.contentOrNull) {
       "hello" -> hear(channelId, Reader3.hello(payload, now), now)
       "state" -> {
@@ -30,8 +36,7 @@ class DeviceLink(
       }
       "pictures" -> {
         val channel = db.channels().byId(channelId) ?: return
-        val relays = Json.parseToJsonElement(channel.relaysJson).jsonArray.map { it.jsonPrimitive.content }
-        val pictures = Reader3.pictures(payload, relays, now / 1000)
+        val pictures = Reader3.pictures(payload, channel.relays(), now / 1000)
         db.pictures().addPack(PicturePackEntity(pictures.packId, channelId, pictures.documentId, payload.toString(), now, pictures.expiresAt))
         db.pictures().announce(pictures.items.map { PictureEntity(pictures.documentId, it.src, it.mime, it.width, it.height, false, now) })
       }
@@ -105,28 +110,38 @@ class DeviceLink(
     val startedAt = clock()
     // A relay that fails once is left alone until the next time.
     val failed = java.util.Collections.synchronizedSet(HashSet<String>())
-    for (id in dao.dueOutgoing(channel.channelId, startedAt, 64)) {
-      if (clock() - startedAt > 45_000) break
+    val due = ArrayDeque<Long>()
+    while (clock() - startedAt <= 45_000) {
+      if (due.isEmpty()) {
+        articles.queue(channel)
+        due += dao.dueOutgoing(channel.channelId, startedAt, 64)
+      }
+      val id = due.removeFirstOrNull() ?: break
       check()
       val message = dao.outgoing(id) ?: continue
-      val accepted = acceptedAckRelays(message.acceptedRelaysJson, relays)
+      val slice = message.topic == ArticleSender.SLICE
+      val targets = if (slice) ArticleSender.sliceRelays(relays) else relays
+      val accepted = acceptedAckRelays(message.acceptedRelaysJson, targets)
       dao.updateOutgoing(message.copy(attempts = message.attempts + 1, nextAttemptAt = clock() + ackRetryDelayMillis(message.attempts + 1, "%02x".format(id % 256))))
       val left = message.expiresAt - clock() / 1000
       if (left <= 60) continue
-      val (_, wrap) = withContext(Dispatchers.Default) { NostrCodec.sealAndWrap(key, channel.trustedSenderPubkey, message.payload, expireSecs = left) }
+      // Slices of pictures are encrypted and signed already.
+      val wrap = withContext(Dispatchers.Default) {
+        if (slice) NostrCodec.parseEvent(message.payload) else NostrCodec.sealAndWrap(key, channel.trustedSenderPubkey, message.payload, expireSecs = left).second
+      }
       coroutineScope {
-        relays.filterNot { it in accepted || it in failed }.map { url -> async(Dispatchers.IO) {
+        targets.filterNot { it in accepted || it in failed }.map { url -> async(Dispatchers.IO) {
           val ok = try { publish(url, wrap, key) } catch (error: CancellationException) { throw error } catch (_: Exception) { false }
           if (!ok) failed += url
           url.takeIf { ok }
         } }.awaitAll().filterNotNullTo(accepted)
       }
       check()
-      if (accepted.size >= READER_RELAY_WRITE_QUORUM) dao.dropOutgoing(id)
+      if (accepted.size >= minOf(READER_RELAY_WRITE_QUORUM, targets.size)) dao.dropOutgoing(id)
       else dao.outgoing(id)?.let { dao.updateOutgoing(it.copy(acceptedRelaysJson = Json.encodeToString(accepted.toList()))) }
       if (relays.size - failed.size + accepted.size < READER_RELAY_WRITE_QUORUM) break
     }
-    dao.waitingOutgoing(channel.channelId) > 0
+    dao.waitingOutgoing(channel.channelId) > 0 || articles.more(channel.channelId)
   }
 
   suspend fun tidy() {
@@ -134,6 +149,7 @@ class DeviceLink(
     dao.purgeOutgoing(now / 1000)
     dao.forgetPeers()
     dao.forgetOutgoing()
+    dao.forgetSent()
     dao.purgeRemovals(now - 365 * DAY)
   }
 

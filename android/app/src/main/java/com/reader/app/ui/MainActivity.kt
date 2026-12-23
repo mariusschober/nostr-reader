@@ -369,7 +369,7 @@ class MainActivity : ComponentActivity() {
             libraryLoaded = true
             try { libraryStats = computeLibraryStats(summaries) } catch (_: Exception) { /* stats are decoration */ }
           }
-        } else if (route == Route.Settings || route == Route.Pairing) {
+        } else if (route == Route.Settings || route == Route.Pairing || route == Route.Invite) {
           channels = withContext(Dispatchers.IO) { db.channels().active() }
         }
       }
@@ -808,13 +808,13 @@ class MainActivity : ComponentActivity() {
                 "revoked" -> {
                   pairingChannelId = null
                   pairingStatus = null
-                  pairingError = "Pairing expired or was cancelled. Create a new code in Chrome."
+                  pairingError = "Pairing expired or was cancelled. Make a new code on the other device."
                   break
                 }
                 null -> {
                   // byId excludes revoked rows, so a missing pending channel is terminal.
                   pairingStatus = null
-                  pairingError = "Pairing expired or was cancelled. Create a new code in Chrome."
+                  pairingError = "Pairing expired or was cancelled. Make a new code on the other device."
                   pairingChannelId = null
                   break
                 }
@@ -850,7 +850,7 @@ class MainActivity : ComponentActivity() {
                     pairingStatus = if (result.acceptedRelays == 0) {
                       "${result.retryReason ?: "No relay confirmed the encrypted response yet."} Reader will retry until this pairing code expires…"
                     } else {
-                      "Reply accepted by ${result.acceptedRelays} relay${if (result.acceptedRelays == 1) "" else "s"}. Waiting for Chrome's authenticated confirmation…"
+                      "Reply accepted by ${result.acceptedRelays} relay${if (result.acceptedRelays == 1) "" else "s"}. Waiting for the other device's authenticated confirmation…"
                     }
                   }
                 } catch (e: Exception) {
@@ -861,6 +861,8 @@ class MainActivity : ComponentActivity() {
             },
           )
         }
+        is Route.Invite -> com.reader.app.ui.screens.InviteScreen(
+          onConnected = { feedback("Connected"); lifecycleScope.launch { refresh() }; pop() }, onCancel = ::pop)
         is Route.Highlight -> HighlightDetailScreen(r.id, db, notices = notices, onBack = ::pop,
           onSource = { documentId, quoteId -> go(Route.Reader(documentId, quoteId)) },
           onArticleHighlights = { go(Route.ArticleHighlights(it)) })
@@ -883,7 +885,12 @@ class MainActivity : ComponentActivity() {
         is Route.Settings -> SettingsScreen(
           settings = settings, channels = channels,
           libraryStats = libraryStats,
-          onLabels = { go(Route.Labels) }, onConnect = { go(Route.Pairing) },
+          onLabels = { go(Route.Labels) }, onConnect = { go(Route.Pairing) }, onInvite = { go(Route.Invite) },
+          onSendLibrary = { id -> lifecycleScope.launch {
+            withContext(Dispatchers.IO) { db.links().offerLibrary(id) }
+            com.reader.app.sync.SendLibraryWorker.schedule(applicationContext)
+            feedback("Your library goes to the other phone over Wi-Fi")
+          } },
           syncHealth = syncHealth, syncing = syncing, onSync = {
             if (!syncing) { syncing = true; lifecycleScope.launch {
               try { withContext(Dispatchers.IO) { ReaderSyncSession(applicationContext).runOnce() } }
@@ -894,7 +901,7 @@ class MainActivity : ComponentActivity() {
           signerLabel = "Private device key (Recommended). " + AmberSigner(this@MainActivity).status(),
           relaySummary = (channels.firstOrNull()?.relaysJson
             ?: "${READER_DEFAULT_RELAYS.size} default public relays (${READER_RELAY_WRITE_QUORUM} required per payload).") +
-            "\n\nAdd up to 2 custom relays in Chrome Settings, then re-pair so both devices authenticate the same relay set.",
+            "\n\nAdd up to 2 custom relays in Chrome Settings, then re-pair so both devices authenticate the same relay set. Another phone gets the relays of this one.",
           onBack = { pop(); lifecycleScope.launch { refresh() } },
           onRevokeChannel = { id ->
             lifecycleScope.launch {

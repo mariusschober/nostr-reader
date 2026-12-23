@@ -62,10 +62,6 @@ class TransferManager(
   private val hex16 = Regex("^[0-9a-f]{32}$")
   private val hex32 = Regex("^[0-9a-f]{64}$")
   private val ackStatuses = setOf("stored", "duplicate", "rejected")
-  private val sourceTypes = setOf(
-    "web", "chatgpt", "claude", "gemini", "perplexity", "notebook", "grok", "substack", "x", "selection",
-    "android-share", "android-process-text", "file", "mac-share", "mac-quick-action",
-  )
 
   suspend fun ingestWrap(
     wrap: NostrEvent,
@@ -105,7 +101,8 @@ class TransferManager(
     }
     val payload = StrictJson.parseObject(envelope.payloadJson)
     val receiverPubkey = Secp256k1.bytesToHex(Secp256k1.getPublicKey(receiverSeckey))
-    if (link != null && payload["protocol"]?.jsonPrimitive?.content == Reader3.PROTOCOL) {
+    // Besides articles: what a device says about itself and its library, and another phone's receipts.
+    if (link != null && (payload["protocol"]?.jsonPrimitive?.content == Reader3.PROTOCOL || payload["type"]?.jsonPrimitive?.content == "ack")) {
       try {
         db.withTransaction {
           activeGeneration()
@@ -254,10 +251,6 @@ class TransferManager(
         "chunk" -> handleChunk(payload)
         else -> return@withTransaction null
       }
-      if (link != null && historical == null && intake != null && intake.status != "rejected") {
-        if (db.links().peer(channelId)?.app != true) link.library.sentAgain(intake.documentId)
-        link.library.applyWaiting()
-      }
       // A null intake means the authenticated fragment was durably staged but
       // did not complete a transfer. Record it too: otherwise the same retained
       // wrapper would be parsed and staged on every rolling-window catch-up.
@@ -295,6 +288,12 @@ class TransferManager(
           }
         }
         queueAckIntent(channelId, trustedSender, intake, nowSecs, historical?.receivedAt ?: nowSecs)
+      }
+      // After the outcome is written down, which says who sent the article.
+      if (link != null && historical == null && intake != null && intake.status != "rejected") {
+        if (db.links().peer(channelId)?.app == true) link.library.arrived(intake.documentId)
+        else link.library.sentAgain(intake.documentId)
+        link.library.applyWaiting()
       }
       activeGeneration()
       intake
@@ -414,7 +413,7 @@ class TransferManager(
     val recipient = requiredString(payload, "recipientChannelPubkey", 64).also { require(hex32.matches(it)) { "invalid recipient key" } }
     require(sender == verifiedSenderPubkey && recipient == receiverPubkey) { "manifest endpoint binding mismatch" }
     val title = requiredString(payload, "title", ReaderCore.MAX_TITLE_LEN)
-    val sourceType = requiredString(payload, "sourceType", 32).also { require(it in sourceTypes) { "invalid source type" } }
+    val sourceType = requiredString(payload, "sourceType", 32).also { require(it in SOURCE_TYPES) { "invalid source type" } }
     val capturedAt = payload["capturedAt"]!!.jsonPrimitive.long
     val expiresAt = payload["expiresAt"]!!.jsonPrimitive.long
     if (capturedAt > nowSecs + 60 || capturedAt < nowSecs - 8L * 86400) throw ClockRefusalException("manifest timestamp out of range")
@@ -527,6 +526,8 @@ class TransferManager(
 
   /** Saving an article again asks for it again, unless it was put away after that. */
   private suspend fun returnToInbox(manifest: ManifestEntity) {
+    // Another phone passes on what it has. Where the article belongs is for the two to compare, not a new wish.
+    if (db.links().appOf(manifest.senderDevicePubkey, manifest.recipientChannelPubkey)) return
     db.documents().returnToInbox(manifest.documentId, manifest.capturedAt * 1000 + 999, System.currentTimeMillis())
   }
 
@@ -656,5 +657,12 @@ class TransferManager(
       put("expiresAt", intent.expiresAt)
     }.toString()
     return NostrCodec.sealAndWrap(channelSeckey, senderDevicePubkey, payload).second
+  }
+
+  internal companion object {
+    val SOURCE_TYPES = setOf(
+      "web", "chatgpt", "claude", "gemini", "perplexity", "notebook", "grok", "substack", "x", "selection",
+      "android-share", "android-process-text", "file", "mac-share", "mac-quick-action",
+    )
   }
 }

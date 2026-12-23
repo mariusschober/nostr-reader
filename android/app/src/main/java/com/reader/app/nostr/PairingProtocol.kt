@@ -31,6 +31,9 @@ val PAIRING_CAPABILITIES = listOf(
   "gzip",
 )
 
+/** Says, in a code, that a phone shows it. Older versions ignore it. */
+const val PHONE_CAPABILITY = "reader-phone"
+
 data class ValidatedPairingRequest(
   val json: JsonObject,
   val sessionId: String,
@@ -42,7 +45,9 @@ data class ValidatedPairingRequest(
   val createdAt: Long,
   val expiresAt: Long,
   val capabilities: Set<String>,
-)
+) {
+  val fromPhone: Boolean get() = PHONE_CAPABILITY in capabilities
+}
 
 /** The name was found, and it points into a private network. */
 class ProhibitedNetworkException : java.net.UnknownHostException("relay resolves to a prohibited network")
@@ -208,7 +213,7 @@ object PairingProtocol {
     val createdAt = json["createdAt"]!!.jsonPrimitive.long
     val expiresAt = json["expiresAt"]!!.jsonPrimitive.long
     require(createdAt in (nowSecs - PAIRING_MAX_LIFETIME_SECS)..(nowSecs + 60)) { "pairing creation time is out of range" }
-    require(expiresAt > nowSecs) { "pairing code expired; refresh it in Chrome" }
+    require(expiresAt > nowSecs) { "pairing code expired; make a new one on the other device" }
     require(expiresAt > createdAt && expiresAt - createdAt <= PAIRING_MAX_LIFETIME_SECS) { "pairing expiry is out of range" }
 
     val rawRelays = json["relays"]!!.jsonArray.map { it.jsonPrimitive.content }
@@ -315,5 +320,76 @@ object PairingProtocol {
     put("status", "connected")
     put("createdAt", nowSecs)
     put("expiresAt", nowSecs + PAIRING_MESSAGE_TTL_SECS)
+  }
+
+  /** The code a phone shows to another phone. Chrome's codes have the same fields. */
+  fun createRequest(sessionId: String, pairingPubkey: String, devicePubkey: String, nonce: String, relays: List<String>, nowSecs: Long): ValidatedPairingRequest {
+    val normal = relays.map { normalizeRelayUrl(it) }.distinct().take(8)
+    val text = buildJsonObject {
+      put("protocol", PAIRING_PROTOCOL)
+      put("sessionId", sessionId)
+      put("pairingPubkey", pairingPubkey)
+      put("chromeDevicePubkey", devicePubkey)
+      put("nonce", nonce)
+      put("relays", JsonArray(normal.map(::JsonPrimitive)))
+      put("relaySetDigest", relaySetDigest(normal))
+      put("createdAt", nowSecs)
+      put("expiresAt", nowSecs + PAIRING_MAX_LIFETIME_SECS)
+      put("capabilities", JsonArray((PAIRING_CAPABILITIES + PHONE_CAPABILITY).map(::JsonPrimitive)))
+    }.toString()
+    return validateRequest(text, nowSecs)
+  }
+
+  /** Returns the public key of the phone that scanned the code. */
+  fun validatePairResponse(value: JsonObject, request: ValidatedPairingRequest, verifiedInnerSenderPubkey: String, nowSecs: Long): String {
+    require(value.keys == setOf("protocol", "type", "sessionId", "nonce", "recipientPairingPubkey", "chromeDevicePubkey", "androidChannelPubkey",
+      "relaySetDigest", "appVersion", "capabilities", "createdAt", "expiresAt")) { "pair response fields do not match protocol" }
+    fun text(key: String): String = (value[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw IllegalArgumentException("invalid $key")
+    require(text("protocol") == PAIRING_PROTOCOL && text("type") == "pair-response") { "wrong pairing message type" }
+    require(text("sessionId") == request.sessionId && text("nonce") == request.nonce) { "pairing transcript mismatch" }
+    require(text("recipientPairingPubkey") == request.pairingPubkey && text("chromeDevicePubkey") == request.chromeDevicePubkey) { "pairing recipient mismatch" }
+    require(text("relaySetDigest") == request.relaySetDigest) { "relay set mismatch" }
+    require(text("appVersion").matches(Regex("^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$"))) { "invalid app version" }
+    val key = text("androidChannelPubkey")
+    require(lowerHex64.matches(key) && key == verifiedInnerSenderPubkey) { "pairing sender does not own channel key" }
+    val capabilities = value["capabilities"]!!.jsonArray.map { it.jsonPrimitive.content }
+    require(capabilities.size in 1..8 && capabilities.toSet().size == capabilities.size && capabilities.containsAll(requiredCapabilities)) { "required pairing capabilities are missing" }
+    val createdAt = value["createdAt"]!!.jsonPrimitive.long
+    val expiresAt = value["expiresAt"]!!.jsonPrimitive.long
+    require(createdAt >= request.createdAt - 60 && createdAt <= nowSecs + 60 && createdAt <= request.expiresAt) { "response timestamp out of range" }
+    require(expiresAt > nowSecs && expiresAt <= createdAt + PAIRING_MESSAGE_TTL_SECS) { "response expired or overlong" }
+    return key
+  }
+
+  fun createPairAck(request: ValidatedPairingRequest, androidChannelPubkey: String, acceptedRelays: List<String>, nowSecs: Long): JsonObject {
+    require(acceptedRelays.isNotEmpty() && acceptedRelays.all { it in request.relays }) { "ack relay set is not a subset of the request" }
+    return buildJsonObject {
+      put("protocol", PAIRING_PROTOCOL)
+      put("type", "pair-ack")
+      put("sessionId", request.sessionId)
+      put("chromeDevicePubkey", request.chromeDevicePubkey)
+      put("androidChannelPubkey", androidChannelPubkey)
+      put("relaySetDigest", request.relaySetDigest)
+      put("acceptedRelays", JsonArray(acceptedRelays.map(::JsonPrimitive)))
+      put("status", "accepted")
+      put("createdAt", nowSecs)
+      put("expiresAt", nowSecs + PAIRING_MESSAGE_TTL_SECS)
+    }
+  }
+
+  fun validatePairComplete(value: JsonObject, request: ValidatedPairingRequest, expectedAndroidChannelPubkey: String, verifiedInnerSenderPubkey: String, nowSecs: Long) {
+    require(value.keys == setOf("protocol", "type", "sessionId", "chromeDevicePubkey", "androidChannelPubkey", "relaySetDigest", "status", "createdAt", "expiresAt")) {
+      "pair completion fields do not match protocol"
+    }
+    fun text(key: String): String = (value[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw IllegalArgumentException("invalid $key")
+    require(text("protocol") == PAIRING_PROTOCOL && text("type") == "pair-complete" && text("status") == "connected") { "wrong pairing completion type" }
+    require(text("sessionId") == request.sessionId && text("chromeDevicePubkey") == request.chromeDevicePubkey &&
+      text("androidChannelPubkey") == expectedAndroidChannelPubkey && text("relaySetDigest") == request.relaySetDigest) { "pairing completion transcript mismatch" }
+    require(verifiedInnerSenderPubkey == expectedAndroidChannelPubkey) { "untrusted pairing completion sender" }
+    val createdAt = value["createdAt"]!!.jsonPrimitive.long
+    val expiresAt = value["expiresAt"]!!.jsonPrimitive.long
+    require(createdAt >= request.createdAt - 60 && createdAt <= nowSecs + 60 && expiresAt > nowSecs && expiresAt <= createdAt + PAIRING_MESSAGE_TTL_SECS) {
+      "completion expired or timestamp invalid"
+    }
   }
 }

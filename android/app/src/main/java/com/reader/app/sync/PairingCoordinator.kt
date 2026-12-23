@@ -179,6 +179,7 @@ class PairingCoordinator(
       }
       keys.sealChannelKey(channelId, channelSeckey)
       withContext(Dispatchers.IO) {
+        if (request.fromPhone) db.links().putPeer(com.reader.app.data.PeerEntity(channelId, kind = "android"))
         db.channels().updatePairingState(
           id = channelId,
           state = "pending_response",
@@ -377,7 +378,8 @@ class PairingCoordinator(
     // A one-time worker that wakes before nextAttemptAt must remain retryable.
     // Returning success here used to hand ownership back to the 30-minute
     // periodic worker, which is later than the pairing transcript's lifetime.
-    withContext(Dispatchers.IO) { db.channels().pendingPairings().isNotEmpty() }
+    val inviting = PhoneInvite(appContext, db, keys).processDue()
+    withContext(Dispatchers.IO) { db.channels().pendingPairings().isNotEmpty() } || inviting
   }
 
   suspend fun cancel(channelId: String, reason: String = "PAIRING_CANCELLED") =

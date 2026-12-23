@@ -353,6 +353,12 @@ interface ChannelDao {
   @Query("UPDATE channels SET state = 'active', nextAttemptAt = NULL, lastErrorCode = NULL, updatedAt = :updatedAt WHERE channelId = :id AND protocolVersion = 2 AND state IN ('ack_validated','completion_pending')")
   suspend fun promoteAfterValidatedAck(id: String, updatedAt: Long): Int
 
+  /** Connections to another phone that was shown a code here and has answered. */
+  @Query("SELECT * FROM channels WHERE revokedAt IS NULL AND protocolVersion = 2 AND state = 'confirming'")
+  suspend fun confirming(): List<ChannelEntity>
+  @Query("UPDATE channels SET state = 'active', nextAttemptAt = NULL, lastErrorCode = NULL, updatedAt = :updatedAt WHERE channelId = :id AND revokedAt IS NULL AND state = 'confirming'")
+  suspend fun promoteConfirmed(id: String, updatedAt: Long): Int
+
   @Query("UPDATE channels SET state = 'revoked', revokedAt = :now, updatedAt = :now WHERE channelId = :id")
   suspend fun revokeStored(id: String, now: Long)
 
@@ -798,6 +804,7 @@ val MIGRATION_13_14 = object : Migration(13, 14) {
     HighlightEntity::class,
     ReviewStatePartEntity::class,
     SyncHealthEntity::class,
+    SentArticleEntity::class,
     com.reader.app.capture.CaptureRequestEntity::class,
     LabelEntity::class,
     DocumentLabelEntity::class,
