@@ -492,4 +492,81 @@ describe("production publication and ACK interleavings", () => {
     await vi.waitFor(async () => expect((await records("items"))[0].status).toBe("awaiting_device"));
     expect(await records("captureIds")).toHaveLength(1);
   });
+
+  it("an article that waits for two days is uploaded once, and its manifest once a day", async () => {
+    release();
+    const worker = await boot();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const start = Date.now();
+      await worker.queueCapture(doc, captureId);
+      await vi.waitFor(async () => expect((await records("items"))[0].status).toBe("awaiting_device"));
+      const relays = storage.relays.length;
+      expect(published).toBe(relays * 2); // manifest and one piece
+      let checks = 0;
+      for (let guard = 0; guard < 2000; guard++) {
+        const next = [...alarms.values()].sort((a, b) => a.scheduledTime - b.scheduledTime)[0];
+        if (!next || next.scheduledTime > start + 47 * 3_600_000) break;
+        vi.setSystemTime(Math.max(Date.now(), next.scheduledTime));
+        alarms.delete(next.name);
+        if (next.name === "reader-ack-check") checks++;
+        await listeners.alarm({ name: next.name });
+      }
+      expect(published).toBe(relays * 3);
+      expect(checks).toBeLessThan(200); // every 15 minutes after the first few, not every 30 seconds
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a receipt is opened once, however many relays hold it and however often they are asked", async () => {
+    release();
+    const worker = await boot();
+    await worker.queueCapture(doc, captureId);
+    const [item] = await records("items");
+    incoming = [await signedAck(item, { transferId: "f".repeat(32) })];
+    await message({ kind: "reader-check-acks" }, trusted);
+    expect(storage.readerSeenReceipts).toEqual([incoming[0].id]);
+    incoming.push(await signedAck(item));
+    await message({ kind: "reader-check-acks" }, trusted);
+    expect(await records("items")).toHaveLength(0);
+  });
+
+  it("articles that waited for a disconnected phone go to the next one", async () => {
+    release();
+    const worker = await boot();
+    await worker.queueCapture(doc, captureId);
+    await vi.waitFor(async () => expect((await records("items"))[0].status).toBe("awaiting_device"));
+    const [before] = await records("items");
+    await message({ kind: "reader-disconnect" }, trusted);
+    const { getPublicKey } = await import("nostr-tools/pure");
+    const { relaySetDigest } = await import("../src/protocol/pairing.js");
+    const relays = before.relays;
+    const newPhone = getPublicKey(realTransport.randomSeckey());
+    Object.assign(storage, { channelDevicePubkey: devicePubkey, protocolVersion: 2, channelPubkey: newPhone, relays, channelRelaySetDigest: await relaySetDigest(relays) });
+    published = 0;
+    await listeners.alarm({ name: "reader-retry" });
+    await vi.waitFor(async () => expect((await records("items"))[0].status).toBe("awaiting_device"));
+    const [after] = await records("items");
+    expect(after.transferId).not.toBe(before.transferId);
+    expect(after.manifest).toMatchObject({ recipientChannelPubkey: newPhone, documentId: before.documentId, title: before.title });
+    expect(after.manifest.manifestId).not.toBe(before.manifest.manifestId);
+    expect(published).toBe(relays.length * 2);
+    expect(await records("captureIds")).toMatchObject([{ captureId, transferId: after.transferId }]);
+    expect(await records("payloads")).toHaveLength(1);
+  });
+
+  it("a third pairing code replaces the oldest one nobody answered", async () => {
+    await boot();
+    const page = { ...sender, url: `chrome-extension://${sender.id}/src/ui/pairing.html` };
+    const codes = [];
+    for (let i = 0; i < 3; i++) codes.push(await message({ kind: "reader-start-pairing" }, page));
+    expect(codes.map(code => code.ok)).toEqual([true, true, true]);
+    const states = storage.pairingSessionsV2.map((session: any) => session.state);
+    expect(states).toEqual(["superseded", "waiting_response", "waiting_response"]);
+    expect(storage.pairingSessionsV2[0].pairingSeckey).toBeUndefined();
+  });
+
+  it("answers requests it does not know", async () => {
+    await boot();
+    expect(await message({ kind: "reader-something-new" }, trusted)).toMatchObject({ ok: false });
+  });
 });

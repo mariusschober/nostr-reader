@@ -185,6 +185,41 @@ export async function settleTransfer(transferId: string, status: "discarded" | "
   } finally { db.close(); }
 }
 
+/** Replace a waiting transfer by one for another device. The capture stays the same to its page. */
+export async function replaceTransfer(oldId: string, item: OutboxItem): Promise<boolean> {
+  const db = await idb();
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      const tx = db.transaction(["items", "payloads", "captureIds"], "readwrite");
+      let replaced = false;
+      tx.oncomplete = () => resolve(replaced);
+      tx.onabort = tx.onerror = () => reject(tx.error);
+      const items = tx.objectStore("items");
+      const payloads = tx.objectStore("payloads");
+      const pending = items.getKey(oldId);
+      pending.onsuccess = () => {
+        if (pending.result === undefined) return;
+        const payload = payloads.get(oldId);
+        payload.onsuccess = () => {
+          if (payload.result === undefined) return;
+          items.delete(oldId);
+          payloads.delete(oldId);
+          items.add(item);
+          payloads.add(payload.result, item.transferId);
+          const cursor = tx.objectStore("captureIds").index("transferId").openCursor(oldId);
+          cursor.onsuccess = () => {
+            const row = cursor.result;
+            if (!row) return;
+            row.update({ ...row.value, transferId: item.transferId });
+            row.continue();
+          };
+          replaced = true;
+        };
+      };
+    });
+  } finally { db.close(); }
+}
+
 /** Count first. Visit only as many old settled IDs as are needed to reach the cap. */
 export async function pruneCaptureIds(): Promise<void> {
   const db = await idb();

@@ -95,6 +95,9 @@ interface ReviewDao {
 
 @Dao
 interface SyncHealthDao {
+  /** When the last piece of an article that is still incomplete came in, millis; null when none is. */
+  @Query("SELECT MAX(at) FROM (SELECT MAX(receivedAt) AS at FROM incoming_chunks UNION ALL SELECT MAX(receivedAt) FROM incoming_manifests)")
+  suspend fun lastStagedAt(): Long?
   @Query("SELECT COUNT(*) FROM incoming_manifests") suspend fun pendingTransfers(): Int
   @Query("SELECT COUNT(*) FROM ack_intents WHERE completedAt IS NULL AND failedAt IS NULL") suspend fun pendingReceipts(): Int
   @Query("SELECT * FROM sync_health WHERE id = 1") fun observe(): Flow<SyncHealthEntity?>

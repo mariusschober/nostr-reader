@@ -2,8 +2,8 @@ import "./site-access.js";
 // Service worker: key ownership, outbox, pairing, quorum send, E2E ACK listen.
 // Private keys never leave this scope. State is durable (storage.local +
 // IndexedDB) because MV3 workers are suspended at will.
-import { publishFragments } from "./resumable-publisher.js";
-import { scanHistory, type ScanState } from "../nostr/history-scan.js";
+import { MANIFEST_REFRESH_MILLIS, publishFragments } from "./resumable-publisher.js";
+import { scanHistory, scanStart, type ScanState } from "../nostr/history-scan.js";
 import { DurableAlarms } from "./durable-alarms.js";
 import { CAPTURE_FEEDBACK_TEXT, type CaptureFeedbackRoute, type CaptureFeedbackState } from "../protocol/capture-feedback.js";
 import { SimplePool } from "nostr-tools/pool";
@@ -64,7 +64,7 @@ import {
 import { readSelection } from "../extraction/selection.js";
 import {
   STRICT_CAPTURE_ID, captureRecord, insertCapture, outboxAll, outboxChunks, outboxGet, outboxPut,
-  pruneCaptureIds, retainedCaptures, settleTransfer, type CaptureIdStatus, type OutboxItem,
+  pruneCaptureIds, replaceTransfer, retainedCaptures, settleTransfer, type CaptureIdStatus, type OutboxItem,
 } from "./outbox.js";
 
 interface PairingSession {
@@ -99,6 +99,27 @@ let transportEpoch = 0;
 const durableAlarms = new DurableAlarms(chrome.alarms);
 let retryRecovery: Promise<void> | null = null;
 
+const ACK_CHECKS_KEY = "readerAckChecks";
+const SEEN_RECEIPTS_KEY = "readerSeenReceipts";
+
+/** 30 seconds at first, because a phone in use answers at once; then twice as long each time, up to 15 minutes. */
+function ackWaitMillis(checks: unknown): number {
+  const count = Number.isSafeInteger(checks) ? Math.min(5, Math.max(0, Number(checks))) : 0;
+  return Math.min(15 * 60_000, 30_000 * 2 ** count);
+}
+
+/** Someone is looking, or something new is on its way: check for receipts at short intervals again. */
+async function hurryAckChecks(): Promise<void> {
+  await chrome.storage.local.set({ [ACK_CHECKS_KEY]: 0 });
+}
+
+/** Articles a receipt can still come for. */
+async function waitingFor(channelPubkey: string) {
+  const now = Date.now() / 1000;
+  return (await outboxAll()).filter(item => item.status !== "failed" && item.expiresAt > now &&
+    item.manifest["recipientChannelPubkey"] === channelPubkey);
+}
+
 async function restoreWorkAlarms(): Promise<void> {
   await durableAlarms.reconcile(RETRY_ALARM, async () => {
     const items = (await outboxAll()).filter(item => item.status !== "failed");
@@ -109,12 +130,12 @@ async function restoreWorkAlarms(): Promise<void> {
     const paired = await loadPairedChannelState();
     if (!paired) return undefined;
     const now = Date.now();
-    const items = (await outboxAll()).filter(item => item.expiresAt * 1000 > now &&
-      item.manifest["recipientChannelPubkey"] === paired.channelPubkey);
+    const items = await waitingFor(paired.channelPubkey);
     if (!items.length) return undefined;
-    const last = (await chrome.storage.local.get("readerLastReceive"))["readerLastReceive"]?.checkedAt;
+    const stored = await chrome.storage.local.get(["readerLastReceive", ACK_CHECKS_KEY]);
+    const last = stored["readerLastReceive"]?.checkedAt;
     const checkedAt = typeof last === "number" && Number.isFinite(last) ? last : Math.min(...items.map(item => item.createdAt * 1000));
-    return Math.min(now, checkedAt) + 30_000;
+    return Math.min(now, checkedAt) + ackWaitMillis(stored[ACK_CHECKS_KEY]);
   });
   await durableAlarms.reconcile(PAIRING_ALARM, async () => {
     const sessions = (await loadPairingSessions()).filter(session => isActivePairingState(session.state));
@@ -386,6 +407,7 @@ async function queueCaptureInternal(raw: RawCapture, captureId: string, feedback
   void pruneCaptureIds().catch(() => undefined);
   void restoreWorkAlarms().catch(() => undefined);
   if (!channelPubkey) return { transferId, queued: true }; // unpaired: stays queued
+  await hurryAckChecks().catch(() => undefined);
   void publishTransfer(item.transferId, seckey, channelPubkey).catch(() => { /* alarm retries */ });
   return { transferId, queued: false };
 }
@@ -438,6 +460,40 @@ async function bindOutboxItem(
   }
   item.relays = validatePairedRelaySet(item.relays);
   if (!sameRelayOrder(item.relays, paired.relays)) throw new Error("bound transfer relay set changed");
+}
+
+/**
+ * Articles that waited for a phone which is no longer connected go to the one that is, as new
+ * transfers: identity, manifest and time limit belong to one connection and cannot be moved.
+ */
+async function rebindWaiting(): Promise<void> {
+  const paired = await loadPairedChannelState();
+  if (!paired) return;
+  for (const summary of await outboxAll()) {
+    const { manifest } = summary;
+    if (!manifest["manifestId"] || (summary.status === "failed" && !/^(?:queued|bound) transfer\b/.test(summary.lastError ?? ""))) continue;
+    if (manifest["recipientChannelPubkey"] === paired.channelPubkey && manifest["senderDevicePubkey"] === paired.devicePubkey &&
+      sameRelayOrder(summary.relays, paired.relays)) continue;
+    activePublicationStops.get(summary.transferId)?.();
+    await transferOperations.run(summary.transferId, async () => {
+      const old = await outboxGet(summary.transferId);
+      if (!old) return;
+      const now = Math.floor(Date.now() / 1000);
+      const transferId = randomHex(16);
+      const expiresAt = now + 7 * 86400;
+      const next = { ...old.manifest, transferId, capturedAt: now, expiresAt,
+        recipientChannelPubkey: paired.channelPubkey, senderDevicePubkey: paired.devicePubkey, manifestId: "" };
+      next.manifestId = await manifestIdentity({
+        transferId, documentId: old.documentId, compressedSha256: String(old.manifest["compressedSha256"]),
+        compressedBytes: Number(old.manifest["compressedBytes"]), chunkCount: Number(old.manifest["chunkCount"]),
+        senderDevicePubkey: paired.devicePubkey, recipientChannelPubkey: paired.channelPubkey, expiresAt,
+      });
+      const { fragmentProgress: _progress, lastError: _error, ...kept } = old;
+      await replaceTransfer(old.transferId, { ...kept, transferId, manifest: next, relays: [...paired.relays], createdAt: now, expiresAt,
+        status: "queued", attemptCount: 0, nextAttemptAt: now });
+    });
+  }
+  await hurryAckChecks();
 }
 
 async function publishTransfer(
@@ -516,6 +572,12 @@ async function publishTransfer(
           snapshot.relays.filter(relay => durable.fragmentProgress?.[String(i)]?.[relay]?.state === "OK_TRUE").length >= RELAY_WRITE_QUORUM).every(Boolean);
         durable.status = complete ? "awaiting_device" : durable.status;
         durable.lastError = complete ? undefined : "Relay quorum incomplete; captured content retained.";
+        // Every relay has everything: nothing to do before the manifest is due again.
+        const progress = durable.fragmentProgress ?? {};
+        if (snapshot.relays.every(relay => Array.from({ length: snapshot.chunks.length + 1 }, (_, i) => progress[String(i)]?.[relay]?.state).every(state => state === "OK_TRUE"))) {
+          const oldest = Math.min(...snapshot.relays.map(relay => progress["0"]![relay]!.at));
+          durable.nextAttemptAt = Math.max(durable.nextAttemptAt, Math.ceil((oldest + MANIFEST_REFRESH_MILLIS) / 1000));
+        }
         await outboxPut(durable);
       });
     } finally {
@@ -537,8 +599,12 @@ async function pollForAcksInternal(): Promise<void> {
   const devicePubkey = getPublicKey(seckey);
   const { channelPubkey, relays } = paired;
   const now = Math.floor(Date.now() / 1000);
+  const stored = (await chrome.storage.local.get(SEEN_RECEIPTS_KEY))[SEEN_RECEIPTS_KEY];
+  const seen = new Set<string>(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : []);
+  const alreadySeen = seen.size;
   const consume = async (events: Awaited<ReturnType<typeof queryPairingEvents>>) => {
   for (const event of events) {
+    if (seen.has(event.id)) continue; // six relays hold the same receipt
     let storageOperation = false;
     try {
       const envelope = await unwrapAndVerifyEnvelope({
@@ -548,7 +614,7 @@ async function pollForAcksInternal(): Promise<void> {
         expectedProtocols: [READER_PROTOCOL],
         nowSecs: now,
       });
-      if (envelope.payload["type"] !== "ack") continue;
+      if (envelope.payload["type"] !== "ack") { seen.add(event.id); continue; }
       const transferId = String(envelope.payload["transferId"] ?? "");
       storageOperation = true;
       await transferOperations.run(transferId, async () => {
@@ -585,13 +651,19 @@ async function pollForAcksInternal(): Promise<void> {
           void notifyCapture(item.feedbackRoute, "error", item.transferId);
         }
       });
+      seen.add(event.id);
     } catch (error) {
       if (storageOperation) throw error;
+      seen.add(event.id);
       // Hostile, expired, misbound, or unrelated events never mutate the outbox.
     }
   }
   };
-  await queryPairingEvents(relays, devicePubkey, syncSince(now), seckey, consume);
+  try {
+    await queryPairingEvents(relays, devicePubkey, syncSince(now), seckey, consume);
+  } finally {
+    if (seen.size !== alreadySeen) await chrome.storage.local.set({ [SEEN_RECEIPTS_KEY]: [...seen].slice(-1000) });
+  }
 }
 
 async function pollForAcks(): Promise<void> {
@@ -664,9 +736,10 @@ async function queryPairingEvents(
     const key = `readerScan:${recipientPubkey}:${url}`;
     try {
       const stored = (await chrome.storage.local.get(key))[key] as ScanState | undefined;
+      const nowSecs = Math.floor(Date.now() / 1000);
       const result = await scanHistory({
-        since, until: Math.floor(Date.now() / 1000) + 600, state: stored,
-        query: window => queryRelayWithAuth(pool, url, { kinds: [WRAP_KIND], "#p": [recipientPubkey], ...window }, recipientSeckey, 2500),
+        since: consume ? scanStart(since, stored, nowSecs) : since, until: nowSecs + 600, nowSecs, state: stored,
+        query: window => queryRelayWithAuth(pool, url, { kinds: [WRAP_KIND], "#p": [recipientPubkey], ...window }, recipientSeckey, consume ? 5000 : 2500),
         checkpoint: async state => { await chrome.storage.local.set({ [key]: state }); },
         consume,
         retainEvents: !consume,
@@ -894,6 +967,7 @@ async function recoverPairingSessionsInternal(): Promise<void> {
       channelRelaySetDigest: winner.request.relaySetDigest,
       protocolVersion: 2,
     });
+    await rebindWaiting().catch(() => undefined);
     const items = await outboxAll().catch(() => []);
     const { seckey } = await getDeviceKey();
     for (const item of items) void publishTransfer(item.transferId, seckey, winner.androidChannelPubkey!).catch(() => undefined);
@@ -914,7 +988,16 @@ async function recoverPairingSessions(): Promise<void> {
 async function startPairingInternal(): Promise<{ qr: PairingRequestV2; sessionId: string }> {
   let sessions = await loadPairingSessions();
   const active = sessions.filter((session) => isActivePairingState(session.state));
-  if (active.length >= MAX_PAIRING_SESSIONS) throw new Error("Two pairing codes are already active. Cancel or let one expire.");
+  if (active.length >= MAX_PAIRING_SESSIONS) {
+    // Opening the pairing page again means that the earlier code is no longer looked at. One that a
+    // phone has already answered is left alone.
+    const oldest = active.filter(session => session.state === "waiting_response")
+      .sort((a, b) => a.request.createdAt - b.request.createdAt)[0];
+    if (!oldest) throw new Error("Two phones are being connected right now. Wait a moment and try again.");
+    sessions = sessions.map(session => session === oldest
+      ? { ...stripPairingSecret(session), state: "superseded" as const, lastError: "A newer pairing code replaced this one." }
+      : session);
+  }
 
   const { pubkey } = await getDeviceKey();
   const pairingSeckey = randomSeckey();
@@ -1129,6 +1212,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     } else if (msg?.kind === "reader-check-acks") {
       // Read-only status refresh: query for authenticated device ACKs without
       // retransmitting article payloads.
+      await hurryAckChecks();
       await pollForAcks();
       sendResponse({ ok: true });
     } else if (msg?.kind === "reader-retry") {
@@ -1144,7 +1228,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         )));
       }
       sendResponse({ ok: true, retried: retryable.length });
-    }
+    } else throw new Error("Unknown Reader request");
   })().catch((e) => sendResponse({ ok: false, error: String(e).slice(0, 300) }));
   return true;
 });
@@ -1189,6 +1273,7 @@ async function resumeDueTransfers(): Promise<void> {
     await pollForAcks().catch(() => undefined);
     const paired = await loadPairedChannelState();
     if (!paired) return;
+    await rebindWaiting().catch(() => undefined);
     const { seckey } = await getDeviceKey();
     // Bounded owner; network operations never fan out over the whole library.
     for (const item of await outboxAll()) {
@@ -1204,8 +1289,9 @@ chrome.alarms.onAlarm.addListener(async (a) => {
   try {
     if (a.name === PAIRING_ALARM) await recoverPairingSessions();
     if (a.name === ACK_ALARM) {
+      const checks = (await chrome.storage.local.get(ACK_CHECKS_KEY))[ACK_CHECKS_KEY];
+      await chrome.storage.local.set({ [ACK_CHECKS_KEY]: Math.min(5, (Number.isSafeInteger(checks) ? checks : 0) + 1) });
       await pollForAcks();
-      if ((await outboxAll()).some(item => item.status !== "failed")) scheduleAckCheck();
     }
     if (a.name === RETRY_ALARM) await resumeDueTransfers();
   } finally {

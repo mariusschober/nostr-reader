@@ -119,7 +119,6 @@ class MainActivity : ComponentActivity() {
     prefs = Prefs(this)
     keys = KeystoreWrap(this)
     ttsClient = TtsPlaybackClient(this)
-    SyncWorker.schedule(this)
     lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
       repeatOnLifecycle(Lifecycle.State.STARTED) {
         val receiving = ReaderSyncSession(applicationContext)
@@ -971,7 +970,6 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
-    SyncWorker.runNow(this)
     refreshTick.value++
   }
 

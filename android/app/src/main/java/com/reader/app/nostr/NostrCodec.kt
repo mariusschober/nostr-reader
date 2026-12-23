@@ -713,13 +713,20 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
     }
   }
 
-  /** Persistent live foreground subscription. Suspends until cancelled or relay closes. */
+  /** Only a connection that stays open needs to notice that the other side is gone. */
+  private val streaming by lazy { http.newBuilder().pingInterval(60, TimeUnit.SECONDS).build() }
+
+  /**
+   * Persistent live foreground subscription. Suspends until cancelled or relay closes. Asks for one
+   * stored event only: the past is read by the history scan, and [onOpen] is the moment for it.
+   */
   suspend fun stream(
     url: String,
     recipientPubkey: String,
     since: Long,
     kinds: List<Int>,
     authSeckey: ByteArray? = null,
+    onOpen: () -> Unit = {},
     onEvent: (NostrEvent) -> Unit,
   ) = kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
     val subId = "reader-live-" + SecureRandom().nextInt(1_000_000)
@@ -731,13 +738,15 @@ class RelayClient internal constructor(private val http: OkHttpClient) {
       put("kinds", buildJsonArray { kinds.forEach { add(it) } })
       put("#p", buildJsonArray { add(recipientPubkey) })
       put("since", since)
+      put("limit", 1)
     }
-    val ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+    val ws = streaming.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
       private fun request(webSocket: WebSocket) {
         webSocket.send("[\"REQ\",\"$subId\",${filter}]")
       }
       override fun onOpen(webSocket: WebSocket, response: Response) {
         request(webSocket)
+        onOpen()
       }
       override fun onMessage(webSocket: WebSocket, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8).size
